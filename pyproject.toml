@@ -1,0 +1,38 @@
+[project]
+name = "arms"
+version = "0.1.0"
+description = "MuJoCo simulation and Gymnasium environment for a pair of arms."
+readme = "README.md"
+authors = [
+    { name = "Michael Sherrick", email = "michael.a.sherrick@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "gymnasium>=1.3.0",
+    "jax[cuda12]>=0.11.0",
+    "mujoco>=3.11.0",
+    "mujoco-mjx>=3.11.0",
+]
+
+[project.scripts]
+demo = "arms.demo:main"
+
+[build-system]
+requires = ["uv_build>=0.9.21,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.6.1",
+    "pyrefly>=1.2.0",
+    "ruff>=0.16.1",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
+
+[tool.pyrefly]
+replace-imports-with-any = ["mujoco", "mujoco.*"]
