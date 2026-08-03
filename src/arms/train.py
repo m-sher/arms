@@ -132,7 +132,8 @@ def main() -> None:
         alpha = np.asarray(final.alpha)
         terminal = np.asarray(final.data.qpos)
         target = np.asarray(final.target)
-        mae = np.degrees(np.abs(terminal - target).mean(-1))
+        mask = np.asarray(final.mask)
+        mae = np.degrees((mask * np.abs(terminal - target)).sum(-1) / mask.sum(-1))
         record = {
             "update": update,
             "return": float(np.asarray(rewards).sum(0).mean()),

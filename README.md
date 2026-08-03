@@ -47,7 +47,8 @@ uv run evaluate runs/ppo/final.npz --gui
 `--gui` watches the policy instead of scoring it. The commanded target is drawn as a translucent
 green arm, what the policy actually commands as a translucent yellow one, and two spheres mark the
 arm centre of mass where the episode started and where it is now. Each target is replayed at
-weights 0, 0.3, 0.6 and 0.9 so the trade-off is visible on the same reach; `--alpha` pins one.
+weights 0, 0.3, 0.6 and 0.9 so the trade-off is visible on the same reach; `--alpha` pins one, and
+`--side left` or `--side right` targets a single arm, leaving the other free to counterweight.
 
 ## Status
 
@@ -57,6 +58,8 @@ Each joint is driven by a `<position>` servo taking a target angle, so a joint h
 
 The joint limits are certified collision-free, so contacts are disabled. `geometry.py` provides forward kinematics, the arm centre of mass and its Jacobian, and an exact self-collision predicate, all matching MuJoCo to machine precision. `frontier.py` solves the trade-off between reaching a target pose and holding the arm centre of mass near where it started; a single weight selects an operating point.
 
-One policy spans the whole trade-off, taking the weight as an input. Measured against the offline
-solver on held-out targets, it reaches within 12 percent of the best achievable cost on average, and
-within 10 percent for weights from 0.1 to 0.8.
+One policy spans the whole trade-off, taking the weight as an input. A target may cover both arms
+or only one: NaN entries in a target mark joints the task does not score, and the unscored arm is
+free to move however it likes, typically counterweighting the scored one. Measured against the
+offline solver on held-out targets, the policy reaches within about 10 percent of the best
+achievable cost across the middle of the weight range.

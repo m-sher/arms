@@ -43,13 +43,15 @@ def draw_sphere(scene: mujoco.MjvScene, index: int, position, radius: float, rgb
     return index + 1
 
 
-def draw_pose(scene: mujoco.MjvScene, index: int, q, rgba) -> int:
+def draw_pose(scene: mujoco.MjvScene, index: int, q, rgba, arms: tuple[int, ...] = (0, 1)) -> int:
     pose = frames(q)
-    limbs = (
-        (pose["shoulder"][0], pose["elbow"][0], UPPER_RADIUS),
-        (pose["elbow"][0], pose["wrist"][0], FOREARM_RADIUS),
-        (pose["shoulder"][1], pose["elbow"][1], UPPER_RADIUS),
-        (pose["elbow"][1], pose["wrist"][1], FOREARM_RADIUS),
+    limbs = tuple(
+        segment
+        for arm in arms
+        for segment in (
+            (pose["shoulder"][arm], pose["elbow"][arm], UPPER_RADIUS),
+            (pose["elbow"][arm], pose["wrist"][arm], FOREARM_RADIUS),
+        )
     )
     for start, end, radius in limbs:
         geom = scene.geoms[index]

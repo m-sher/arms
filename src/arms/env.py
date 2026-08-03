@@ -11,6 +11,7 @@ from arms.frontier import (
     HOME_COM,
     JOINT_HIGH,
     JOINT_LOW,
+    resolve_target,
     task_cost,
 )
 from arms.geometry import arm_center_of_mass
@@ -28,21 +29,37 @@ JOINT_SPAN = JOINT_HIGH - JOINT_LOW
 JOINT_MID = 0.5 * (JOINT_HIGH + JOINT_LOW)
 D_REF = float(np.sqrt(D_REF2))
 
-OBSERVATION_SIZE = 38
+OBSERVATION_SIZE = 40
 
 
-def build_observation(q, qvel, target, command, com, target_com, alpha, remaining, xp=np):
-    """Shared by both engines: pure arithmetic, valid for numpy and jax arrays alike."""
+def mask_from_draw(draw, xp=np):
+    """Turn a uniform draw into a per-joint scoring mask.
+
+    Half the episodes score both arms, a quarter each score one arm alone with the
+    other left free to counterweight.
+    """
+    left = xp.where((draw < 0.25) | (draw >= 0.5), 1.0, 0.0)[..., None]
+    right = xp.where(draw >= 0.25, 1.0, 0.0)[..., None]
+    return xp.concatenate([xp.repeat(left, 3, -1), xp.repeat(right, 3, -1)], axis=-1)
+
+
+def build_observation(q, qvel, target, command, com, target_com, alpha, remaining, mask, xp=np):
+    """Shared by both engines: pure arithmetic, valid for numpy and jax arrays alike.
+
+    Unscored joints have their target and error channels zeroed, and the two trailing
+    bits say which arms are scored, so a zeroed channel is never mistaken for a real
+    mid-range target.
+    """
     return xp.concatenate(
         [
             2.0 * (q - JOINT_MID) / JOINT_SPAN,
             qvel / VELOCITY_SCALE,
-            2.0 * (target - JOINT_MID) / JOINT_SPAN,
-            xp.clip((q - target) / ERROR_TOLERANCE, -1.0, 1.0),
+            mask * 2.0 * (target - JOINT_MID) / JOINT_SPAN,
+            mask * xp.clip((q - target) / ERROR_TOLERANCE, -1.0, 1.0),
             (com - HOME_COM) / D_REF,
             (target_com - HOME_COM) / D_REF,
             2.0 * (command - JOINT_MID) / JOINT_SPAN,
-            xp.stack([alpha, remaining], axis=-1),
+            xp.stack([alpha, remaining, mask[..., 0], mask[..., 3]], axis=-1),
         ],
         axis=-1,
     )
@@ -61,6 +78,7 @@ class ArmsEnv(gymnasium.Env):
         self.action_space = gymnasium.spaces.Box(low=-1.0, high=1.0, shape=(6,), dtype=np.float32)
 
         self.target = HOME.copy()
+        self.mask = np.ones(6)
         self.alpha = 0.0
         self._target_com = HOME_COM.copy()
         self.command = HOME.copy()
@@ -78,11 +96,13 @@ class ArmsEnv(gymnasium.Env):
         mujoco.mj_resetDataKeyframe(self.model, self.data, self._keyframe)
         mujoco.mj_forward(self.model, self.data)
         # Commanding the gravity bias holds qpos exactly at the keyframe, so the latched
-        # start CoM is the pose's own and not a settling artefact.
+        # start CoM is the keyframe pose's own.
         self.data.ctrl[:] = self._feedforward(self.data.qpos)
 
         target = options.get("target")
-        self.target = (
+        # NaN entries in the target mark joints the task does not score; that arm is
+        # free to move however it likes, typically as a counterweight.
+        self.target, self.mask = resolve_target(
             np.asarray(target, dtype=float)
             if target is not None
             else self.np_random.uniform(JOINT_LOW, JOINT_HIGH)
@@ -104,7 +124,7 @@ class ArmsEnv(gymnasium.Env):
             mujoco.mj_step(self.model, self.data)
 
         self._step += 1
-        reward = -float(task_cost(self.data.qpos, self.target, self.alpha))
+        reward = -float(task_cost(self.data.qpos, self.target, self.alpha, self.mask))
         terminated = not np.all(np.isfinite(self.data.qpos))
         truncated = self._step >= CONTROL_STEPS
         return self._observe(), reward, terminated, truncated, self._info()
@@ -128,13 +148,15 @@ class ArmsEnv(gymnasium.Env):
             self._target_com,
             np.float64(self.alpha),
             np.float64(1.0 - self._step / CONTROL_STEPS),
+            self.mask,
         ).astype(np.float32)
 
     def _info(self) -> dict[str, Any]:
         offset = arm_center_of_mass(self.data.qpos) - HOME_COM
+        scored = (self.mask * np.abs(self.data.qpos - self.target)).sum() / self.mask.sum()
         return {
             "alpha": self.alpha,
-            "mae_deg": float(np.degrees(np.abs(self.data.qpos - self.target).mean())),
+            "mae_deg": float(np.degrees(scored)),
             "com_offset": float(np.linalg.norm(offset)),
-            "task_cost": float(task_cost(self.data.qpos, self.target, self.alpha)),
+            "task_cost": float(task_cost(self.data.qpos, self.target, self.alpha, self.mask)),
         }

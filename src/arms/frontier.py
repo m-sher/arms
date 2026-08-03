@@ -25,22 +25,48 @@ def weight(alpha: ArrayLike) -> np.ndarray:
     return K * alpha / (1.0 - alpha)
 
 
-def task_cost_from_com(q, target, alpha, com):
+def resolve_target(target: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
+    """Split a possibly partial target into a filled pose and a joint mask.
+
+    NaN entries mark joints the task does not score. They are replaced by the home
+    pose so every downstream consumer sees finite values, and the mask carries which
+    joints count.
+    """
+    target = np.asarray(target, dtype=float)
+    mask = np.isfinite(target).astype(float)
+    return np.where(mask > 0, target, HOME), mask
+
+
+def _joint_normaliser(mask):
+    # Scales with the number of scored joints so that a freeze costs exactly
+    # (1 - alpha) whether one arm or both are targeted.
+    return Q_REF2 * mask.sum(-1) / 6.0
+
+
+def task_cost_from_com(q, target, alpha, com, mask=None):
     """Shared by both engines: pure arithmetic, valid for numpy and jax arrays alike."""
-    joint = ((q - target) ** 2).sum(-1) / Q_REF2
+    if mask is None:
+        joint = ((q - target) ** 2).sum(-1) / Q_REF2
+    else:
+        joint = (mask * (q - target) ** 2).sum(-1) / _joint_normaliser(mask)
     offset = ((com - HOME_COM) ** 2).sum(-1) / D_REF2
     return (1.0 - alpha) * joint + alpha * offset
 
 
-def task_cost(q: np.ndarray, target: np.ndarray, alpha: ArrayLike) -> np.ndarray:
-    return task_cost_from_com(q, target, np.asarray(alpha, dtype=float), arm_center_of_mass(q))
+def task_cost(
+    q: np.ndarray, target: np.ndarray, alpha: ArrayLike, mask: np.ndarray | None = None
+) -> np.ndarray:
+    return task_cost_from_com(
+        q, target, np.asarray(alpha, dtype=float), arm_center_of_mass(q), mask
+    )
 
 
-def _gradient(q: np.ndarray, target: np.ndarray, alpha: np.ndarray) -> np.ndarray:
+def _gradient(q: np.ndarray, target: np.ndarray, alpha: np.ndarray, mask: np.ndarray) -> np.ndarray:
     a = alpha[..., None]
     offset = arm_center_of_mass(q) - HOME_COM
     com_term = np.einsum("...ij,...i->...j", com_jacobian(q), offset)
-    return 2.0 * (1.0 - a) * (q - target) / Q_REF2 + 2.0 * a * com_term / D_REF2
+    joint_term = mask * (q - target) / _joint_normaliser(mask)[..., None]
+    return 2.0 * (1.0 - a) * joint_term + 2.0 * a * com_term / D_REF2
 
 
 def _starts(target: np.ndarray, restarts: int, rng: np.random.Generator) -> np.ndarray:
@@ -58,17 +84,18 @@ def solve(
     steps: int = 600,
     seed: int = 0,
 ) -> np.ndarray:
-    target = np.atleast_2d(np.asarray(target, dtype=float))
+    target, mask = resolve_target(np.atleast_2d(np.asarray(target, dtype=float)))
     alpha = np.broadcast_to(np.asarray(alpha, dtype=float), target.shape[:-1])
 
     q = _starts(target, restarts, np.random.default_rng(seed))
     t = np.broadcast_to(target, q.shape)
     a = np.broadcast_to(alpha, q.shape[:-1])
+    m = np.broadcast_to(mask, q.shape)
 
     moment = np.zeros_like(q)
     velocity = np.zeros_like(q)
     for step in range(steps):
-        grad = _gradient(q, t, a)
+        grad = _gradient(q, t, a, m)
         moment = 0.9 * moment + 0.1 * grad
         velocity = 0.999 * velocity + 0.001 * grad**2
         bias_m = moment / (1.0 - 0.9 ** (step + 1))
@@ -76,5 +103,5 @@ def solve(
         rate = 0.05 * (1.0 - step / steps) ** 2
         q = np.clip(q - rate * bias_m / (np.sqrt(bias_v) + 1e-12), JOINT_LOW, JOINT_HIGH)
 
-    best = np.argmin(task_cost(q, t, a), axis=0)
+    best = np.argmin(task_cost(q, t, a, m), axis=0)
     return np.take_along_axis(q, best[None, ..., None], axis=0)[0]

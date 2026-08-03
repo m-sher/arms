@@ -6,7 +6,7 @@ import mujoco
 import numpy as np
 from mujoco import mjx
 
-from arms.env import CONTROL_STEPS, DECIMATION, JOINT_SPAN, build_observation
+from arms.env import CONTROL_STEPS, DECIMATION, JOINT_SPAN, build_observation, mask_from_draw
 from arms.frontier import ALPHA_MAX, HOME, JOINT_HIGH, JOINT_LOW, task_cost_from_com
 from arms.model import load_model
 
@@ -39,6 +39,7 @@ _kinematics_all = jax.vmap(lambda data: mjx.kinematics(MJX_MODEL, data))
 class State(NamedTuple):
     data: mjx.Data
     target: jnp.ndarray
+    mask: jnp.ndarray
     alpha: jnp.ndarray
     target_com: jnp.ndarray
     command: jnp.ndarray
@@ -69,6 +70,7 @@ def observe(state: State) -> jnp.ndarray:
             state.target_com,
             state.alpha,
             1.0 - state.step / CONTROL_STEPS,
+            state.mask,
             xp=jnp,
         )
     )
@@ -76,9 +78,13 @@ def observe(state: State) -> jnp.ndarray:
 
 def reset(keys: jax.Array) -> State:
     count = keys.shape[0]
-    target_key, alpha_key = jax.random.split(keys[0])
+    target_key, alpha_key, mode_key = jax.random.split(keys[0], 3)
     target = jax.random.uniform(target_key, (count, 6), minval=_LOW, maxval=_HIGH)
     alpha = jax.random.uniform(alpha_key, (count,), minval=0.0, maxval=ALPHA_MAX)
+
+    mask = jnp.asarray(mask_from_draw(jax.random.uniform(mode_key, (count,)), xp=jnp))
+    # Unscored joints keep the home pose as the residual base for the action map.
+    target = jnp.where(mask > 0, target, _HOME)
 
     data = jax.vmap(lambda _: mjx.make_data(MJX_MODEL))(jnp.arange(count))
     data = data.replace(qpos=jnp.tile(_HOME, (count, 1)), qvel=jnp.zeros((count, 6)))
@@ -88,11 +94,12 @@ def reset(keys: jax.Array) -> State:
     state = State(
         data=data,
         target=target,
+        mask=mask,
         alpha=alpha,
         target_com=target_center_of_mass(target),
         command=target,
         step=jnp.zeros(count),
-        observation=jnp.zeros((count, 38)),
+        observation=jnp.zeros((count, 40)),
         reward=jnp.zeros(count),
     )
     return state._replace(observation=observe(state))
@@ -111,7 +118,9 @@ def step(state: State, action: jnp.ndarray) -> State:
     data = _kinematics_all(data)
 
     state = state._replace(data=data, command=command, step=state.step + 1.0)
-    reward = -task_cost_from_com(data.qpos, state.target, state.alpha, center_of_mass(data))
+    reward = -task_cost_from_com(
+        data.qpos, state.target, state.alpha, center_of_mass(data), state.mask
+    )
     return state._replace(reward=reward, observation=observe(state))
 
 
