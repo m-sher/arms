@@ -60,35 +60,49 @@ def arm_center_of_mass(q: ArrayLike) -> np.ndarray:
     return weighted.sum(axis=-2) / ARM_MASS
 
 
-def com_jacobian(q: ArrayLike) -> np.ndarray:
+def endpoints(q: ArrayLike) -> np.ndarray:
+    """The moving ends of the two bones per arm, shaped (..., arm, point, xyz).
+
+    The shoulder is the third bone end, but the torso is welded to the world so it
+    never moves and would contribute nothing to a position error.
+    """
     f = frames(q)
-    shoulder, elbow = f["shoulder"], f["elbow"]
-    upper_com, forearm_com = f["upper_com"], f["forearm_com"]
+    return np.stack([f["elbow"], f["wrist"]], axis=-2)
 
+
+def _link_jacobian(f: dict[str, np.ndarray], point: np.ndarray, on_forearm: bool) -> np.ndarray:
+    """Jacobian of a point rigidly attached to one arm, against that arm's three joints."""
     axis_abduction = np.broadcast_to(
-        ABDUCTION_SIGN[:, None] * np.array([1.0, 0.0, 0.0]), upper_com.shape
+        ABDUCTION_SIGN[:, None] * np.array([1.0, 0.0, 0.0]), point.shape
     )
-    axis_flexion = -f["abduction_rot"][..., 1]
-    axis_elbow = -f["upper_rot"][..., 1]
-
-    def shoulder_column(axis: np.ndarray) -> np.ndarray:
-        upper = UPPER_MASS * np.cross(axis, upper_com - shoulder)
-        forearm = FOREARM_MASS * np.cross(axis, forearm_com - shoulder)
-        return (upper + forearm) / ARM_MASS
-
-    abduction = shoulder_column(axis_abduction)
-    flexion = shoulder_column(axis_flexion)
-    elbow_col = FOREARM_MASS * np.cross(axis_elbow, forearm_com - elbow) / ARM_MASS
-
+    from_shoulder = point - f["shoulder"]
+    elbow_column = (
+        np.cross(-f["upper_rot"][..., 1], point - f["elbow"])
+        if on_forearm
+        else np.zeros_like(point)
+    )
     columns = [
-        abduction[..., 0, :],
-        flexion[..., 0, :],
-        elbow_col[..., 0, :],
-        abduction[..., 1, :],
-        flexion[..., 1, :],
-        elbow_col[..., 1, :],
+        np.cross(axis_abduction, from_shoulder),
+        np.cross(-f["abduction_rot"][..., 1], from_shoulder),
+        elbow_column,
     ]
     return np.stack(columns, axis=-1)
+
+
+def endpoint_jacobian(q: ArrayLike) -> np.ndarray:
+    """Shaped (..., arm, point, xyz, joint), against that arm's own three joints."""
+    f = frames(q)
+    return np.stack(
+        [_link_jacobian(f, f["elbow"], False), _link_jacobian(f, f["wrist"], True)], axis=-3
+    )
+
+
+def com_jacobian(q: ArrayLike) -> np.ndarray:
+    f = frames(q)
+    upper = UPPER_MASS * _link_jacobian(f, f["upper_com"], False)
+    forearm = FOREARM_MASS * _link_jacobian(f, f["forearm_com"], True)
+    per_arm = (upper + forearm) / ARM_MASS
+    return np.concatenate([per_arm[..., 0, :, :], per_arm[..., 1, :, :]], axis=-1)
 
 
 def _box_distance(point: np.ndarray) -> np.ndarray:

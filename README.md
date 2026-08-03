@@ -56,7 +56,7 @@ The model, position-servo actuators, analytic kinematics, an offline solver, a t
 
 Each joint is driven by a `<position>` servo taking a target angle, so a joint holds its commanded pose against gravity and moves only when commanded. Control ranges follow the joint limits, and torque is capped at 120 N m per shoulder and 60 N m per elbow.
 
-The joint limits are certified collision-free, so contacts are disabled. `geometry.py` provides forward kinematics, the arm centre of mass and its Jacobian, and an exact self-collision predicate, all matching MuJoCo to machine precision. `frontier.py` solves the trade-off between reaching a target pose and holding the arm centre of mass near where it started; a single weight selects an operating point.
+The joint limits are certified collision-free, so contacts are disabled. `geometry.py` provides forward kinematics, the arm centre of mass and its Jacobian, and an exact self-collision predicate, all matching MuJoCo to machine precision. `frontier.py` solves the trade-off between putting the bone ends where a target pose would put them and holding the arm centre of mass near where it started; a single weight selects an operating point.
 
 One policy spans the whole trade-off, taking the weight as an input. A target may cover both arms
 or only one: NaN entries in a target mark joints the task does not score, and the unscored arm is

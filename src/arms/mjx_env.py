@@ -7,7 +7,7 @@ import numpy as np
 from mujoco import mjx
 
 from arms.env import CONTROL_STEPS, DECIMATION, JOINT_SPAN, build_observation, mask_from_draw
-from arms.frontier import ALPHA_MAX, HOME, JOINT_HIGH, JOINT_LOW, task_cost_from_com
+from arms.frontier import ALPHA_MAX, HOME, JOINT_HIGH, JOINT_LOW, task_cost_from_points
 from arms.model import load_model
 
 _model = load_model()
@@ -19,6 +19,14 @@ _ARM_BODIES = np.array(
         for name in ("left_upper_arm", "left_forearm", "right_upper_arm", "right_forearm")
     ]
 )
+_FOREARM_BODIES = np.array(
+    [
+        mujoco.mj_name2id(_model, mujoco.mjtObj.mjOBJ_BODY, name)
+        for name in ("left_forearm", "right_forearm")
+    ]
+)
+FOREARM_BODIES = jnp.array(_FOREARM_BODIES)
+FOREARM_LENGTH = float(-2.0 * _model.geom_pos[_model.body_geomadr[_FOREARM_BODIES[0]]][2])
 ARM_MASSES = jnp.array(_model.body_mass[_ARM_BODIES])
 ARM_BODIES = jnp.array(_ARM_BODIES)
 TOTAL_ARM_MASS = float(ARM_MASSES.sum())
@@ -42,21 +50,31 @@ class State(NamedTuple):
     mask: jnp.ndarray
     alpha: jnp.ndarray
     target_com: jnp.ndarray
+    target_points: jnp.ndarray
     command: jnp.ndarray
     step: jnp.ndarray
     observation: jnp.ndarray
     reward: jnp.ndarray
 
 
+def bone_ends(data: mjx.Data) -> jnp.ndarray:
+    """Elbow and wrist per arm, read from the simulator, shaped (..., arm, point, xyz)."""
+    elbow = data.xpos[..., FOREARM_BODIES, :]
+    rotation = data.xmat[..., FOREARM_BODIES, :, :]
+    wrist = elbow - FOREARM_LENGTH * rotation[..., 2]
+    return jnp.stack([elbow, wrist], axis=-2)
+
+
 def center_of_mass(data: mjx.Data) -> jnp.ndarray:
     return jnp.einsum("b,...bi->...i", ARM_MASSES, data.xipos[..., ARM_BODIES, :]) / TOTAL_ARM_MASS
 
 
-def target_center_of_mass(target: jnp.ndarray) -> jnp.ndarray:
+def target_state(target: jnp.ndarray) -> tuple[jnp.ndarray, jnp.ndarray]:
     count = target.shape[0]
     data = jax.vmap(lambda _: mjx.make_data(MJX_MODEL))(jnp.arange(count))
     data = data.replace(qpos=target, qvel=jnp.zeros((count, 6)))
-    return center_of_mass(_kinematics_all(data))
+    data = _kinematics_all(data)
+    return center_of_mass(data), bone_ends(data)
 
 
 def observe(state: State) -> jnp.ndarray:
@@ -71,6 +89,7 @@ def observe(state: State) -> jnp.ndarray:
             state.alpha,
             1.0 - state.step / CONTROL_STEPS,
             state.mask,
+            (bone_ends(state.data) - state.target_points).reshape(*state.mask.shape[:-1], 12),
             xp=jnp,
         )
     )
@@ -85,6 +104,7 @@ def reset(keys: jax.Array) -> State:
     mask = jnp.asarray(mask_from_draw(jax.random.uniform(mode_key, (count,)), xp=jnp))
     # Unscored joints keep the home pose as the residual base for the action map.
     target = jnp.where(mask > 0, target, _HOME)
+    target_com, target_points = target_state(target)
 
     data = jax.vmap(lambda _: mjx.make_data(MJX_MODEL))(jnp.arange(count))
     data = data.replace(qpos=jnp.tile(_HOME, (count, 1)), qvel=jnp.zeros((count, 6)))
@@ -96,10 +116,11 @@ def reset(keys: jax.Array) -> State:
         target=target,
         mask=mask,
         alpha=alpha,
-        target_com=target_center_of_mass(target),
+        target_com=target_com,
+        target_points=target_points,
         command=target,
         step=jnp.zeros(count),
-        observation=jnp.zeros((count, 40)),
+        observation=jnp.zeros((count, 46)),
         reward=jnp.zeros(count),
     )
     return state._replace(observation=observe(state))
@@ -118,8 +139,8 @@ def step(state: State, action: jnp.ndarray) -> State:
     data = _kinematics_all(data)
 
     state = state._replace(data=data, command=command, step=state.step + 1.0)
-    reward = -task_cost_from_com(
-        data.qpos, state.target, state.alpha, center_of_mass(data), state.mask
+    reward = -task_cost_from_points(
+        bone_ends(data), state.target_points, state.alpha, center_of_mass(data), state.mask
     )
     return state._replace(reward=reward, observation=observe(state))
 

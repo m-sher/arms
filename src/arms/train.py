@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
-from arms import frontier, mjx_env, ppo
+from arms import evaluate, frontier, mjx_env, ppo
 from arms.env import CONTROL_STEPS, OBSERVATION_SIZE
 
 NUM_ENVS = 2048
@@ -133,11 +133,11 @@ def main() -> None:
         terminal = np.asarray(final.data.qpos)
         target = np.asarray(final.target)
         mask = np.asarray(final.mask)
-        mae = np.degrees((mask * np.abs(terminal - target)).sum(-1) / mask.sum(-1))
+        mae = evaluate.position_error(terminal, target, mask)
         record = {
             "update": update,
             "return": float(np.asarray(rewards).sum(0).mean()),
-            "mae_deg": float(mae.mean()),
+            "position_error_mm": float(mae.mean()),
             "policy_loss": policy_loss,
             "value_loss": value_loss,
             "entropy": entropy,
@@ -148,11 +148,11 @@ def main() -> None:
         for lo, hi in ((0.0, 0.3), (0.3, 0.7), (0.7, frontier.ALPHA_MAX + 1e-6)):
             pick = (alpha >= lo) & (alpha < hi)
             if pick.any():
-                record[f"mae_{lo:.1f}_{hi:.1f}"] = float(mae[pick].mean())
+                record[f"error_{lo:.1f}_{hi:.1f}"] = float(mae[pick].mean())
         with log_path.open("a") as handle:
             handle.write(json.dumps(record) + "\n")
         log(
-            f"update {update:4d}  return {record['return']:9.2f}  mae {record['mae_deg']:6.2f} deg"
+            f"update {update:4d}  return {record['return']:9.2f}  err {record['position_error_mm']:6.1f} mm"
             f"  vloss {value_loss:8.4f}  ent {entropy:6.2f}  {elapsed:5.2f}s"
         )
 

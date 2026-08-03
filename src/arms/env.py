@@ -14,7 +14,7 @@ from arms.frontier import (
     resolve_target,
     task_cost,
 )
-from arms.geometry import arm_center_of_mass
+from arms.geometry import arm_center_of_mass, endpoints
 from arms.model import load_model
 
 HOME_KEYFRAME = "home"
@@ -23,13 +23,13 @@ REST_KEYFRAME = "rest"
 CONTROL_STEPS = 200
 DECIMATION = 10
 VELOCITY_SCALE = 2.0
-ERROR_TOLERANCE = np.radians(0.5)
+ENDPOINT_TOLERANCE = 0.02
 
 JOINT_SPAN = JOINT_HIGH - JOINT_LOW
 JOINT_MID = 0.5 * (JOINT_HIGH + JOINT_LOW)
 D_REF = float(np.sqrt(D_REF2))
 
-OBSERVATION_SIZE = 40
+OBSERVATION_SIZE = 46
 
 
 def mask_from_draw(draw, xp=np):
@@ -43,19 +43,23 @@ def mask_from_draw(draw, xp=np):
     return xp.concatenate([xp.repeat(left, 3, -1), xp.repeat(right, 3, -1)], axis=-1)
 
 
-def build_observation(q, qvel, target, command, com, target_com, alpha, remaining, mask, xp=np):
+def build_observation(
+    q, qvel, target, command, com, target_com, alpha, remaining, mask, offset, xp=np
+):
     """Shared by both engines: pure arithmetic, valid for numpy and jax arrays alike.
 
-    Unscored joints have their target and error channels zeroed, and the two trailing
+    `offset` is the bone-end position error the task scores, flattened per arm.
+    Unscored arms have their target and error channels zeroed, and the two trailing
     bits say which arms are scored, so a zeroed channel is never mistaken for a real
     mid-range target.
     """
+    arm_mask = xp.repeat(mask[..., ::3], 6, -1)
     return xp.concatenate(
         [
             2.0 * (q - JOINT_MID) / JOINT_SPAN,
             qvel / VELOCITY_SCALE,
             mask * 2.0 * (target - JOINT_MID) / JOINT_SPAN,
-            mask * xp.clip((q - target) / ERROR_TOLERANCE, -1.0, 1.0),
+            arm_mask * xp.clip(offset / ENDPOINT_TOLERANCE, -1.0, 1.0),
             (com - HOME_COM) / D_REF,
             (target_com - HOME_COM) / D_REF,
             2.0 * (command - JOINT_MID) / JOINT_SPAN,
@@ -81,6 +85,7 @@ class ArmsEnv(gymnasium.Env):
         self.mask = np.ones(6)
         self.alpha = 0.0
         self._target_com = HOME_COM.copy()
+        self._target_points = endpoints(HOME)
         self.command = HOME.copy()
         self._step = 0
 
@@ -111,6 +116,7 @@ class ArmsEnv(gymnasium.Env):
         self.alpha = float(alpha) if alpha is not None else self.np_random.uniform(0.0, ALPHA_MAX)
 
         self._target_com = arm_center_of_mass(self.target)
+        self._target_points = endpoints(self.target)
         self.command = self.target.copy()
         self._step = 0
         return self._observe(), self._info()
@@ -139,6 +145,7 @@ class ArmsEnv(gymnasium.Env):
         return np.clip(command + self.data.qfrc_bias / self._kp, JOINT_LOW, JOINT_HIGH)
 
     def _observe(self) -> np.ndarray:
+        offset = endpoints(self.data.qpos) - self._target_points
         return build_observation(
             self.data.qpos,
             self.data.qvel,
@@ -149,14 +156,16 @@ class ArmsEnv(gymnasium.Env):
             np.float64(self.alpha),
             np.float64(1.0 - self._step / CONTROL_STEPS),
             self.mask,
+            offset.reshape(12),
         ).astype(np.float32)
 
     def _info(self) -> dict[str, Any]:
         offset = arm_center_of_mass(self.data.qpos) - HOME_COM
-        scored = (self.mask * np.abs(self.data.qpos - self.target)).sum() / self.mask.sum()
+        error = np.linalg.norm(endpoints(self.data.qpos) - self._target_points, axis=-1)
+        arms = self.mask[::3]
         return {
             "alpha": self.alpha,
-            "mae_deg": float(np.degrees(scored)),
+            "position_error_mm": float(1000 * (arms[:, None] * error).sum() / (2 * arms.sum())),
             "com_offset": float(np.linalg.norm(offset)),
             "task_cost": float(task_cost(self.data.qpos, self.target, self.alpha, self.mask)),
         }

@@ -8,11 +8,18 @@ import numpy as np
 
 from arms import frontier, mjx_env, ppo
 from arms.env import CONTROL_STEPS, OBSERVATION_SIZE, mask_from_draw
-from arms.geometry import arm_center_of_mass
+from arms.geometry import arm_center_of_mass, endpoints
 
 ALPHA_GRID = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95)
 EVALUATION_TARGETS = 256
 SETTLE_STEPS = 50
+
+
+def position_error(q: np.ndarray, target: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Mean distance from each scored bone end to where the target puts it, in mm."""
+    distance = np.linalg.norm(endpoints(q) - endpoints(target), axis=-1)
+    arms = mask[..., ::3]
+    return 1000 * (arms * distance.sum(-1)).sum(-1) / (2 * arms.sum(-1))
 
 
 def load_policy(path: Path) -> ppo.Params:
@@ -26,11 +33,13 @@ def run(params: ppo.Params, targets: np.ndarray, alpha: float):
     filled, mask = frontier.resolve_target(targets)
     count = len(filled)
     state = mjx_env.reset_batch(jax.random.split(jax.random.PRNGKey(0), count))
+    target_com, target_points = mjx_env.target_state(jnp.array(filled))
     state = state._replace(
         target=jnp.array(filled),
         mask=jnp.array(mask),
         alpha=jnp.full(count, alpha),
-        target_com=mjx_env.target_center_of_mass(jnp.array(filled)),
+        target_com=target_com,
+        target_points=target_points,
     )
     state = state._replace(observation=mjx_env.observe(state))
 
@@ -99,7 +108,7 @@ def show(params: ppo.Params, targets: np.ndarray, alphas) -> None:
                 # running numbers go to stdout.
                 scored = "both" if len(scored_arms) == 2 else ("left", "right")[scored_arms[0]]
                 print(
-                    f"  {scored:5} weight {alpha:.2f}  joint error {info['mae_deg']:6.2f} deg"
+                    f"  {scored:5} weight {alpha:.2f}  position error {info['position_error_mm']:6.1f} mm"
                     f"  CoM moved {info['com_offset'] * 1000:5.0f} mm",
                     flush=True,
                 )
@@ -150,13 +159,12 @@ def main() -> None:
     for side in sides:
         targets = sided(side)
         filled, mask = frontier.resolve_target(targets)
-        active = mask.sum(-1)
         print(f"\npolicy {args.checkpoint}, {args.targets} held-out targets, side: {side}")
-        print("  alpha |   policy mae  frontier mae |  policy dCoM  frontier dCoM |  cost ratio")
+        print("  alpha |  policy err  frontier err |  policy dCoM  frontier dCoM |  cost ratio")
         for alpha in ALPHA_GRID:
             alphas_now = np.full(len(targets), alpha)
             optimum = frontier.solve(targets, alphas_now)
-            reference_mae = np.degrees((mask * np.abs(optimum - filled)).sum(-1) / active).mean()
+            reference_mae = position_error(optimum, filled, mask).mean()
             reference_com = np.linalg.norm(
                 arm_center_of_mass(optimum) - frontier.HOME_COM, axis=-1
             ).mean()
@@ -165,7 +173,7 @@ def main() -> None:
             settled, _ = run(params, targets, alpha)
             pose = np.asarray(settled.data.qpos)
             moved = float(np.degrees(np.abs(pose - frontier.HOME).mean()))
-            mae = np.degrees((mask * np.abs(pose - filled)).sum(-1) / active).mean()
+            mae = position_error(pose, filled, mask).mean()
             com = np.linalg.norm(arm_center_of_mass(pose) - frontier.HOME_COM, axis=-1).mean()
             cost = frontier.task_cost(pose, filled, alphas_now, mask).mean()
             ratio = float(cost / reference_cost) if reference_cost > 1e-9 else float("nan")
@@ -173,8 +181,8 @@ def main() -> None:
                 {
                     "side": side,
                     "alpha": alpha,
-                    "mae_deg": float(mae),
-                    "frontier_mae_deg": float(reference_mae),
+                    "position_error_mm": float(mae),
+                    "frontier_position_error_mm": float(reference_mae),
                     "com": float(com),
                     "frontier_com": float(reference_com),
                     "cost": float(cost),
