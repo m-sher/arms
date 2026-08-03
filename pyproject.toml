@@ -12,10 +12,13 @@ dependencies = [
     "jax[cuda12]>=0.11.0",
     "mujoco>=3.11.0",
     "mujoco-mjx>=3.11.0",
+    "optax>=0.2.8",
 ]
 
 [project.scripts]
 demo = "arms.demo:main"
+train = "arms.train:main"
+evaluate = "arms.evaluate:main"
 
 [build-system]
 requires = ["uv_build>=0.9.21,<0.10.0"]
