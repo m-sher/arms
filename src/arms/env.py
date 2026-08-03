@@ -4,32 +4,67 @@ import gymnasium
 import mujoco
 import numpy as np
 
+from arms.frontier import (
+    ALPHA_MAX,
+    D_REF2,
+    HOME,
+    HOME_COM,
+    JOINT_HIGH,
+    JOINT_LOW,
+    task_cost,
+)
+from arms.geometry import arm_center_of_mass
 from arms.model import load_model
 
 HOME_KEYFRAME = "home"
-ARM_BODIES = ("left_upper_arm", "left_forearm", "right_upper_arm", "right_forearm")
+REST_KEYFRAME = "rest"
+
+CONTROL_STEPS = 200
+DECIMATION = 10
+VELOCITY_SCALE = 2.0
+ERROR_TOLERANCE = np.radians(0.5)
+
+JOINT_SPAN = JOINT_HIGH - JOINT_LOW
+JOINT_MID = 0.5 * (JOINT_HIGH + JOINT_LOW)
+D_REF = float(np.sqrt(D_REF2))
+
+OBSERVATION_SIZE = 38
+
+
+def build_observation(q, qvel, target, command, com, target_com, alpha, remaining, xp=np):
+    """Shared by both engines: pure arithmetic, valid for numpy and jax arrays alike."""
+    return xp.concatenate(
+        [
+            2.0 * (q - JOINT_MID) / JOINT_SPAN,
+            qvel / VELOCITY_SCALE,
+            2.0 * (target - JOINT_MID) / JOINT_SPAN,
+            xp.clip((q - target) / ERROR_TOLERANCE, -1.0, 1.0),
+            (com - HOME_COM) / D_REF,
+            (target_com - HOME_COM) / D_REF,
+            2.0 * (command - JOINT_MID) / JOINT_SPAN,
+            xp.stack([alpha, remaining], axis=-1),
+        ],
+        axis=-1,
+    )
 
 
 class ArmsEnv(gymnasium.Env):
-    def __init__(self) -> None:
+    def __init__(self, keyframe: str = HOME_KEYFRAME) -> None:
         self.model = load_model()
         self.data = mujoco.MjData(self.model)
-        self._home = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_KEY, HOME_KEYFRAME)
-        self._arm_bodies = [
-            mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, name) for name in ARM_BODIES
-        ]
-        self._arm_mass = self.model.body_mass[self._arm_bodies]
+        self._keyframe = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_KEY, keyframe)
+        self._kp = self.model.actuator_gainprm[:, 0].copy()
+
         self.observation_space = gymnasium.spaces.Box(
-            low=-np.inf,
-            high=np.inf,
-            shape=(self.model.nq + self.model.nv,),
-            dtype=np.float64,
+            low=-np.inf, high=np.inf, shape=(OBSERVATION_SIZE,), dtype=np.float32
         )
-        self.action_space = gymnasium.spaces.Box(
-            low=self.model.actuator_ctrlrange[:, 0],
-            high=self.model.actuator_ctrlrange[:, 1],
-            dtype=np.float64,
-        )
+        self.action_space = gymnasium.spaces.Box(low=-1.0, high=1.0, shape=(6,), dtype=np.float32)
+
+        self.target = HOME.copy()
+        self.alpha = 0.0
+        self._target_com = HOME_COM.copy()
+        self.command = HOME.copy()
+        self._step = 0
 
     def reset(
         self,
@@ -38,18 +73,68 @@ class ArmsEnv(gymnasium.Env):
         options: dict[str, Any] | None = None,
     ) -> tuple[np.ndarray, dict[str, Any]]:
         super().reset(seed=seed)
-        mujoco.mj_resetDataKeyframe(self.model, self.data, self._home)
+        options = options or {}
+
+        mujoco.mj_resetDataKeyframe(self.model, self.data, self._keyframe)
         mujoco.mj_forward(self.model, self.data)
-        return self._observe(), {}
+        # Commanding the gravity bias holds qpos exactly at the keyframe, so the latched
+        # start CoM is the pose's own and not a settling artefact.
+        self.data.ctrl[:] = self._feedforward(self.data.qpos)
+
+        target = options.get("target")
+        self.target = (
+            np.asarray(target, dtype=float)
+            if target is not None
+            else self.np_random.uniform(JOINT_LOW, JOINT_HIGH)
+        )
+        alpha = options.get("alpha")
+        self.alpha = float(alpha) if alpha is not None else self.np_random.uniform(0.0, ALPHA_MAX)
+
+        self._target_com = arm_center_of_mass(self.target)
+        self.command = self.target.copy()
+        self._step = 0
+        return self._observe(), self._info()
 
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
-        raise NotImplementedError
+        action = np.clip(np.asarray(action, dtype=float), -1.0, 1.0)
+        self.command = np.clip(self.target + action * JOINT_SPAN, JOINT_LOW, JOINT_HIGH)
+
+        for _ in range(DECIMATION):
+            self.data.ctrl[:] = self._feedforward(self.command)
+            mujoco.mj_step(self.model, self.data)
+
+        self._step += 1
+        reward = -float(task_cost(self.data.qpos, self.target, self.alpha))
+        terminated = not np.all(np.isfinite(self.data.qpos))
+        truncated = self._step >= CONTROL_STEPS
+        return self._observe(), reward, terminated, truncated, self._info()
 
     def render(self) -> None:
         raise NotImplementedError
 
     def arm_center_of_mass(self) -> np.ndarray:
-        return self._arm_mass @ self.data.xipos[self._arm_bodies] / self._arm_mass.sum()
+        return arm_center_of_mass(self.data.qpos)
+
+    def _feedforward(self, command: np.ndarray) -> np.ndarray:
+        return np.clip(command + self.data.qfrc_bias / self._kp, JOINT_LOW, JOINT_HIGH)
 
     def _observe(self) -> np.ndarray:
-        return np.concatenate([self.data.qpos, self.data.qvel])
+        return build_observation(
+            self.data.qpos,
+            self.data.qvel,
+            self.target,
+            self.command,
+            arm_center_of_mass(self.data.qpos),
+            self._target_com,
+            np.float64(self.alpha),
+            np.float64(1.0 - self._step / CONTROL_STEPS),
+        ).astype(np.float32)
+
+    def _info(self) -> dict[str, Any]:
+        offset = arm_center_of_mass(self.data.qpos) - HOME_COM
+        return {
+            "alpha": self.alpha,
+            "mae_deg": float(np.degrees(np.abs(self.data.qpos - self.target).mean())),
+            "com_offset": float(np.linalg.norm(offset)),
+            "task_cost": float(task_cost(self.data.qpos, self.target, self.alpha)),
+        }

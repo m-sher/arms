@@ -1,0 +1,149 @@
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import optax
+
+HIDDEN = (256, 256)
+ALPHA_BUCKETS = 10
+# The optimal action has mean magnitude 0.087 in action units, so a larger sigma
+# buries the signal it is meant to explore around.
+INITIAL_LOG_STD = -3.0
+
+
+class Params(NamedTuple):
+    policy: list
+    value: list
+    log_std: jnp.ndarray
+
+
+class Hyper(NamedTuple):
+    gamma: float = 0.99
+    gae_lambda: float = 0.95
+    clip: float = 0.2
+    entropy_coefficient: float = 1e-4
+    value_coefficient: float = 0.5
+    epochs: int = 4
+    minibatches: int = 32
+
+
+def _layers(key: jax.Array, sizes: tuple[int, ...], final_scale: float) -> list:
+    params = []
+    for index, (fan_in, fan_out) in enumerate(zip(sizes[:-1], sizes[1:], strict=False)):
+        key, subkey = jax.random.split(key)
+        scale = final_scale if index == len(sizes) - 2 else np.sqrt(2.0)
+        weight = jax.nn.initializers.orthogonal(scale)(subkey, (fan_in, fan_out))
+        params.append((weight, jnp.zeros(fan_out)))
+    return params
+
+
+def init_params(key: jax.Array, observation_size: int, action_size: int) -> Params:
+    policy_key, value_key = jax.random.split(key)
+    return Params(
+        policy=_layers(policy_key, (observation_size, *HIDDEN, action_size), 0.01),
+        value=_layers(value_key, (observation_size, *HIDDEN, 1), 1.0),
+        log_std=jnp.full(action_size, INITIAL_LOG_STD),
+    )
+
+
+def _forward(layers: list, x: jnp.ndarray) -> jnp.ndarray:
+    for weight, bias in layers[:-1]:
+        x = jnp.tanh(x @ weight + bias)
+    weight, bias = layers[-1]
+    return x @ weight + bias
+
+
+def policy_mean(params: Params, observation: jnp.ndarray) -> jnp.ndarray:
+    return _forward(params.policy, observation)
+
+
+def value(params: Params, observation: jnp.ndarray) -> jnp.ndarray:
+    return _forward(params.value, observation)[..., 0]
+
+
+def log_probability(action: jnp.ndarray, mean: jnp.ndarray, log_std: jnp.ndarray) -> jnp.ndarray:
+    normalised = (action - mean) / jnp.exp(log_std)
+    return (-0.5 * normalised**2 - log_std - 0.5 * jnp.log(2.0 * jnp.pi)).sum(-1)
+
+
+def sample(params: Params, observation: jnp.ndarray, key: jax.Array):
+    mean = policy_mean(params, observation)
+    noise = jax.random.normal(key, mean.shape)
+    action = mean + jnp.exp(params.log_std) * noise
+    return action, log_probability(action, mean, params.log_std)
+
+
+def advantages(rewards, values, bootstrap, gamma: float, gae_lambda: float):
+    def backward(carry, step):
+        running, next_value = carry
+        reward, current = step
+        delta = reward + gamma * next_value - current
+        running = delta + gamma * gae_lambda * running
+        return (running, current), running
+
+    _, out = jax.lax.scan(
+        backward, (jnp.zeros_like(bootstrap), bootstrap), (rewards, values), reverse=True
+    )
+    return out
+
+
+def normalise_by_alpha(advantage: jnp.ndarray, alpha: jnp.ndarray, alpha_max: float):
+    """Per-stratum standardisation: the freeze-to-optimum gap shrinks roughly 30x across
+    alpha, so one pooled scale is set by the low-alpha episodes and mutes the high-alpha
+    ones."""
+    bucket = jnp.clip((alpha / alpha_max * ALPHA_BUCKETS).astype(jnp.int32), 0, ALPHA_BUCKETS - 1)
+    horizon = advantage.shape[0]
+    counts = jax.ops.segment_sum(jnp.ones_like(alpha), bucket, ALPHA_BUCKETS) * horizon
+    totals = jax.ops.segment_sum(advantage.sum(0), bucket, ALPHA_BUCKETS)
+    squares = jax.ops.segment_sum((advantage**2).sum(0), bucket, ALPHA_BUCKETS)
+    mean = totals / jnp.maximum(counts, 1.0)
+    variance = jnp.maximum(squares / jnp.maximum(counts, 1.0) - mean**2, 0.0)
+    return (advantage - mean[bucket]) / (jnp.sqrt(variance[bucket]) + 1e-8)
+
+
+def loss(params: Params, batch, hyper: Hyper):
+    observation, action, old_log_probability, advantage, target_value = batch
+    mean = policy_mean(params, observation)
+    log_probability_now = log_probability(action, mean, params.log_std)
+    ratio = jnp.exp(log_probability_now - old_log_probability)
+    unclipped = ratio * advantage
+    clipped = jnp.clip(ratio, 1.0 - hyper.clip, 1.0 + hyper.clip) * advantage
+    policy_loss = -jnp.minimum(unclipped, clipped).mean()
+    value_loss = jnp.square(value(params, observation) - target_value).mean()
+    entropy = (params.log_std + 0.5 * jnp.log(2.0 * jnp.pi * jnp.e)).sum()
+    total = policy_loss + hyper.value_coefficient * value_loss - hyper.entropy_coefficient * entropy
+    return total, (policy_loss, value_loss, entropy)
+
+
+def save_checkpoint(path: Path, params: Params, opt_state, update: int) -> None:
+    leaves = jax.tree.leaves(params)
+    state_leaves = jax.tree.leaves(opt_state)
+    arrays = {f"p{i}": np.asarray(x) for i, x in enumerate(leaves)}
+    arrays.update({f"o{i}": np.asarray(x) for i, x in enumerate(state_leaves)})
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    arrays["update"] = np.asarray(update)
+    savez: Any = np.savez
+    savez(str(path), **arrays)
+
+
+def load_checkpoint(path: Path, params: Params, opt_state):
+    stored = np.load(path)
+    tree_leaves, treedef = jax.tree.flatten(params)
+    state_leaves, state_treedef = jax.tree.flatten(opt_state)
+    params = jax.tree.unflatten(
+        treedef, [jnp.asarray(stored[f"p{i}"]) for i in range(len(tree_leaves))]
+    )
+    opt_state = jax.tree.unflatten(
+        state_treedef, [jnp.asarray(stored[f"o{i}"]) for i in range(len(state_leaves))]
+    )
+    return params, opt_state, int(stored["update"])
+
+
+def optimiser(learning_rate: float, updates: int, hyper: Hyper, max_grad_norm: float = 0.5):
+    # linear_schedule counts optimiser steps, and each update runs
+    # epochs * minibatches of them.
+    steps = max(updates * hyper.epochs * hyper.minibatches, 1)
+    schedule = optax.linear_schedule(learning_rate, 0.0, steps)
+    return optax.chain(optax.clip_by_global_norm(max_grad_norm), optax.adam(schedule))

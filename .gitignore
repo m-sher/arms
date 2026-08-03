@@ -12,3 +12,6 @@ wheels/
 AGENTS.md
 GOTCHAS.md
 .env
+
+MUJOCO_LOG.TXT
+runs/

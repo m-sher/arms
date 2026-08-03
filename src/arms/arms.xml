@@ -1,16 +1,18 @@
 <mujoco model="arms">
   <compiler angle="degree" autolimits="true"/>
 
-  <option integrator="implicitfast"/>
+  <option integrator="implicitfast" iterations="10" ls_iterations="6">
+    <flag contact="disable"/>
+  </option>
 
   <default>
-    <joint solreflimit="0.002 1" armature="0.02" damping="35"/>
+    <joint solreflimit="0.002 1" armature="0.02" damping="20"/>
     <position kp="2000" dampratio="0" inheritrange="1"/>
     <default class="shoulder">
-      <position forcerange="-60 60"/>
+      <position forcerange="-120 120"/>
     </default>
     <default class="elbow">
-      <position forcerange="-30 30"/>
+      <position forcerange="-60 60"/>
     </default>
     <default class="left">
       <geom rgba="0.30 0.45 0.70 1"/>
@@ -31,23 +33,23 @@
     <body name="torso" pos="0 0 1">
       <geom name="torso" type="box" size="0.09 0.09 0.25" rgba="0.5 0.5 0.5 0.6"/>
 
-      <body name="left_upper_arm" childclass="left" pos="-0.13 0.13 0">
-        <joint name="left_shoulder_abduction" axis="1 0 0" range="0 180"/>
-        <joint name="left_shoulder_flexion" axis="0 -1 0" range="-60 180"/>
-        <geom name="left_upper_arm" type="capsule" fromto="0 0 0 0 0 -0.3" size="0.035"/>
+      <body name="left_upper_arm" childclass="left" pos="-0.13 0.15 0">
+        <joint name="left_shoulder_abduction" axis="1 0 0" range="0 170"/>
+        <joint name="left_shoulder_flexion" axis="0 -1 0" range="-50 45"/>
+        <geom name="left_upper_arm" type="capsule" fromto="0 0 0 0 0 -0.3" size="0.035" mass="1.3341297"/>
         <body name="left_forearm" pos="0 0 -0.3">
-          <joint name="left_elbow" axis="0 -1 0" range="0 150"/>
-          <geom name="left_forearm" type="capsule" fromto="0 0 0 0 0 -0.26" size="0.03"/>
+          <joint name="left_elbow" axis="0 -1 0" range="0 120"/>
+          <geom name="left_forearm" type="capsule" fromto="0 0 0 0 0 -0.26" size="0.03" mass="0.8482300"/>
         </body>
       </body>
 
-      <body name="right_upper_arm" childclass="right" pos="-0.13 -0.13 0">
-        <joint name="right_shoulder_abduction" axis="-1 0 0" range="0 180"/>
-        <joint name="right_shoulder_flexion" axis="0 -1 0" range="-60 180"/>
-        <geom name="right_upper_arm" type="capsule" fromto="0 0 0 0 0 -0.3" size="0.035"/>
+      <body name="right_upper_arm" childclass="right" pos="-0.13 -0.15 0">
+        <joint name="right_shoulder_abduction" axis="-1 0 0" range="0 170"/>
+        <joint name="right_shoulder_flexion" axis="0 -1 0" range="-50 45"/>
+        <geom name="right_upper_arm" type="capsule" fromto="0 0 0 0 0 -0.3" size="0.035" mass="1.3341297"/>
         <body name="right_forearm" pos="0 0 -0.3">
-          <joint name="right_elbow" axis="0 -1 0" range="0 150"/>
-          <geom name="right_forearm" type="capsule" fromto="0 0 0 0 0 -0.26" size="0.03"/>
+          <joint name="right_elbow" axis="0 -1 0" range="0 120"/>
+          <geom name="right_forearm" type="capsule" fromto="0 0 0 0 0 -0.26" size="0.03" mass="0.8482300"/>
         </body>
       </body>
     </body>
@@ -63,6 +65,11 @@
   </actuator>
 
   <keyframe>
-    <key name="home" qpos="0 0 0 0 0 0" ctrl="0 0 0 0 0 0"/>
+    <key name="home"
+         qpos="1.55334303 -0.04363323 0.34906585 1.55334303 -0.04363323 0.34906585"
+         ctrl="1.55334303 -0.04363323 0.34906585 1.55334303 -0.04363323 0.34906585"/>
+    <key name="rest"
+         qpos="0 0 0 0 0 0"
+         ctrl="0 0 0 0 0 0"/>
   </keyframe>
 </mujoco>
