@@ -122,7 +122,7 @@ def _box_distance(point: np.ndarray) -> np.ndarray:
 
 def _segment_box_distance(start: np.ndarray, end: np.ndarray) -> np.ndarray:
     # The torso is convex, so its signed distance is convex along the segment and
-    # ternary search converges to the true minimum rather than a local one.
+    # ternary search converges to the global minimum.
     lo = np.zeros(start.shape[:-1])
     hi = np.ones(start.shape[:-1])
     direction = end - start

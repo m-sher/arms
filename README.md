@@ -37,7 +37,15 @@ uv run evaluate runs/ppo/final.npz
 ```
 
 `train` runs PPO on GPU through MJX, checkpointing to `runs/<name>/`, and resumes with
-`--resume runs/<name>/latest.npz`. `evaluate` scores a checkpoint against the offline solver at
+`--resume runs/<name>/latest.npz`. It writes TensorBoard events beside the checkpoints,
+grouped into panels: `task` for return and tracking error, `learning` for the PPO
+diagnostics, `policy` for action statistics, `heldout` for periodic held-out evaluation
+against the naive tracker, `strata` for the per-mode and per-weight breakdown, and
+`speed` for wall clock.
+
+```
+uv run tensorboard --logdir runs
+``` `evaluate` scores a checkpoint against the offline solver at
 eleven weights and prints the ratio of achieved cost to the best achievable cost.
 
 ```
