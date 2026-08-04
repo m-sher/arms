@@ -7,12 +7,19 @@ import jax.numpy as jnp
 import numpy as np
 
 from arms import frontier, mjx_env, ppo
-from arms.env import CONTROL_STEPS, OBSERVATION_SIZE, mask_from_draw
+from arms.env import (
+    CONTROL_STEPS,
+    FINAL_CANDIDATES,
+    OBSERVATION_SIZE,
+    TRAJECTORY_HARMONICS,
+    far_final,
+    mask_from_draw,
+)
 from arms.geometry import arm_center_of_mass, endpoints
 
 ALPHA_GRID = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95)
-EVALUATION_TARGETS = 256
-SETTLE_STEPS = 50
+EVALUATION_TARGETS = 192
+TERMINAL_STEPS = 25
 
 
 def position_error(q: np.ndarray, target: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -29,48 +36,57 @@ def load_policy(path: Path) -> ppo.Params:
     return params
 
 
-def run(params: ppo.Params, targets: np.ndarray, alpha: float):
-    filled, mask = frontier.resolve_target(targets)
-    count = len(filled)
-    state = mjx_env.reset_batch(jax.random.split(jax.random.PRNGKey(0), count))
-    target_com, target_points = mjx_env.target_state(jnp.array(filled))
-    state = state._replace(
-        target=jnp.array(filled),
-        mask=jnp.array(mask),
-        alpha=jnp.full(count, alpha),
-        target_com=target_com,
-        target_points=target_points,
+def run(policy: ppo.Params | None, finals: np.ndarray, mask: np.ndarray, alpha: float, seed: int):
+    """Roll one batch of tracking episodes; policy None means the naive tracker."""
+    count = len(finals)
+    rng = np.random.default_rng(seed)
+    shape = (count, 6, TRAJECTORY_HARMONICS)
+    state = mjx_env.build(
+        jnp.array(finals),
+        jnp.array(mask),
+        jnp.full(count, alpha),
+        jnp.array(rng.random(count)),
+        jnp.array(rng.random(count)),
+        jnp.array(rng.random(shape)),
+        jnp.array(rng.random(shape)),
+        jnp.array(rng.random(shape)),
     )
-    state = state._replace(observation=mjx_env.observe(state))
+    arm_bits = jnp.array(mask[:, ::3])
+    scored = 2.0 * arm_bits.sum(-1)
+    final_points = jnp.array(endpoints(np.where(mask > 0, finals, frontier.HOME)))
 
     def act(carry, _):
         state = carry
-        action = ppo.policy_mean(params, state.observation)
-        state = mjx_env.step_batch(state, jnp.clip(action, -1.0, 1.0))
-        return state, mjx_env.center_of_mass(state.data)
+        if policy is None:
+            action = jnp.zeros((count, 6))
+        else:
+            action = jnp.clip(ppo.policy_mean(policy, state.observation), -1.0, 1.0)
+        state = mjx_env.step_batch(state, action)
+        points = endpoints(state.data.qpos, xp=jnp)
+        track = jnp.linalg.norm(points - endpoints(state.target, xp=jnp), axis=-1)
+        settle = jnp.linalg.norm(points - final_points, axis=-1)
+        com = jnp.linalg.norm(
+            arm_center_of_mass(state.data.qpos, xp=jnp) - frontier.HOME_COM, axis=-1
+        )
+        metrics = (
+            1000.0 * (arm_bits * track.sum(-1)).sum(-1) / scored,
+            1000.0 * (arm_bits * settle.sum(-1)).sum(-1) / scored,
+            com,
+            -state.reward,
+        )
+        return state, metrics
 
-    state, path = jax.lax.scan(act, state, None, length=CONTROL_STEPS)
-    # Settle-then-score: hold the last command so a pose swept through at speed is
-    # scored where it actually parks, at zero cost to any pose that was already still.
-    held = state.command
-
-    def hold(carry, _):
-        state = carry
-        return mjx_env.step_batch(state._replace(target=held), jnp.zeros((count, 6))), None
-
-    settled = jax.lax.scan(hold, state, None, length=SETTLE_STEPS)[0]
-    return settled, path
-
-
-TARGET_RGBA = (0.30, 0.80, 0.45, 0.25)
-COMMAND_RGBA = (0.95, 0.80, 0.20, 0.30)
-COM_RGBA = (0.95, 0.85, 0.20, 1.0)
-START_COM_RGBA = (0.55, 0.55, 0.60, 0.55)
-COM_RADIUS = 0.028
+    _, (track, settle, com, cost) = jax.lax.scan(act, state, None, length=CONTROL_STEPS)
+    return {
+        "tracking_mm": float(track.mean()),
+        "final_mm": float(settle[-TERMINAL_STEPS:].mean()),
+        "com_mm": float(1000.0 * com.mean()),
+        "cost": float(cost.mean()),
+    }
 
 
 def show(params: ppo.Params, targets: np.ndarray, alphas) -> None:
-    """Play the policy in the viewer: ghost target, ghost command, and the CoM it protects."""
+    """Play the policy in the viewer: ghost reference, ghost command, and the CoM it protects."""
     import mujoco
     import mujoco.viewer
 
@@ -95,11 +111,13 @@ def show(params: ppo.Params, targets: np.ndarray, alphas) -> None:
                     observation, _, _, _, info = env.step(action)
 
                     scene = handle.user_scn
-                    count = viewer.draw_pose(scene, 0, env.target, TARGET_RGBA, scored_arms)
-                    count = viewer.draw_pose(scene, count, env.command, COMMAND_RGBA)
-                    count = viewer.draw_sphere(scene, count, start_com, COM_RADIUS, START_COM_RGBA)
+                    count = viewer.draw_pose(scene, 0, env.target, viewer.TARGET_RGBA, scored_arms)
+                    count = viewer.draw_pose(scene, count, env.command, viewer.COMMAND_RGBA)
                     count = viewer.draw_sphere(
-                        scene, count, env.arm_center_of_mass(), COM_RADIUS, COM_RGBA
+                        scene, count, start_com, viewer.COM_RADIUS, viewer.START_COM_RGBA
+                    )
+                    count = viewer.draw_sphere(
+                        scene, count, env.arm_center_of_mass(), viewer.COM_RADIUS, viewer.COM_RGBA
                     )
                     scene.ngeom = count
                     handle.sync()
@@ -108,7 +126,7 @@ def show(params: ppo.Params, targets: np.ndarray, alphas) -> None:
                 # running numbers go to stdout.
                 scored = "both" if len(scored_arms) == 2 else ("left", "right")[scored_arms[0]]
                 print(
-                    f"  {scored:5} weight {alpha:.2f}  position error {info['position_error_mm']:6.1f} mm"
+                    f"  {scored:5} weight {alpha:.2f}  arrived {info['final_error_mm']:6.1f} mm"
                     f"  CoM moved {info['com_offset'] * 1000:5.0f} mm",
                     flush=True,
                 )
@@ -135,17 +153,18 @@ def main() -> None:
 
     params = load_policy(args.checkpoint)
     rng = np.random.default_rng(20260802)
-    full = rng.uniform(frontier.JOINT_LOW, frontier.JOINT_HIGH, (args.targets, 6))
+    candidates = rng.uniform(
+        frontier.JOINT_LOW, frontier.JOINT_HIGH, (args.targets, FINAL_CANDIDATES, 6)
+    )
     sides = ("both", "left", "right") if args.side == "all" else (args.side,)
 
     def sided(side: str) -> np.ndarray:
-        targets = full.copy()
-        if side == "left":
-            targets[:, 3:] = np.nan
-        elif side == "right":
-            targets[:, :3] = np.nan
-        elif side == "mix":
-            targets[mask_from_draw(rng.random(len(targets))) == 0] = np.nan
+        joints = {"left": np.r_[np.ones(3), np.zeros(3)], "right": np.r_[np.zeros(3), np.ones(3)]}
+        mask = joints.get(side, np.ones(6)) * np.ones((args.targets, 6))
+        if side == "mix":
+            mask = mask_from_draw(rng.random(args.targets))
+        targets = far_final(candidates, mask)
+        targets[mask == 0] = np.nan
         return targets
 
     if args.gui:
@@ -157,50 +176,19 @@ def main() -> None:
 
     rows = []
     for side in sides:
-        targets = sided(side)
-        filled, mask = frontier.resolve_target(targets)
-        print(f"\npolicy {args.checkpoint}, {args.targets} held-out targets, side: {side}")
-        print("  alpha |  policy err  frontier err |  policy dCoM  frontier dCoM |  cost ratio")
+        filled, mask = frontier.resolve_target(sided(side))
+        print(f"\npolicy {args.checkpoint}, {args.targets} tracking episodes, side: {side}")
+        print("  alpha | track mm (naive) | arrive mm (naive) |  CoM mm (naive) | cost vs naive")
         for alpha in ALPHA_GRID:
-            alphas_now = np.full(len(targets), alpha)
-            optimum = frontier.solve(targets, alphas_now)
-            reference_mae = position_error(optimum, filled, mask).mean()
-            reference_com = np.linalg.norm(
-                arm_center_of_mass(optimum) - frontier.HOME_COM, axis=-1
-            ).mean()
-            reference_cost = frontier.task_cost(optimum, filled, alphas_now, mask).mean()
-
-            settled, _ = run(params, targets, alpha)
-            pose = np.asarray(settled.data.qpos)
-            moved = float(np.degrees(np.abs(pose - frontier.HOME).mean()))
-            mae = position_error(pose, filled, mask).mean()
-            com = np.linalg.norm(arm_center_of_mass(pose) - frontier.HOME_COM, axis=-1).mean()
-            cost = frontier.task_cost(pose, filled, alphas_now, mask).mean()
-            ratio = float(cost / reference_cost) if reference_cost > 1e-9 else float("nan")
-            rows.append(
-                {
-                    "side": side,
-                    "alpha": alpha,
-                    "position_error_mm": float(mae),
-                    "frontier_position_error_mm": float(reference_mae),
-                    "com": float(com),
-                    "frontier_com": float(reference_com),
-                    "cost": float(cost),
-                    "frontier_cost": float(reference_cost),
-                    "cost_ratio": ratio,
-                    "moved_from_home_deg": moved,
-                }
-            )
+            seed = int(1000 * alpha) + 7919
+            scored = run(params, filled, mask, alpha, seed)
+            naive = run(None, filled, mask, alpha, seed)
+            ratio = scored["cost"] / naive["cost"] if naive["cost"] > 1e-9 else float("nan")
+            rows.append({"side": side, "alpha": alpha, "policy": scored, "naive": naive})
             print(
-                f"  {alpha:5.2f} | {mae:9.2f} {reference_mae:12.2f} | {com:12.4f}"
-                f" {reference_com:13.4f} | {ratio:11.3f}"
+                f"  {alpha:5.2f} | {scored['tracking_mm']:7.1f} ({naive['tracking_mm']:6.1f})"
+                f" | {scored['final_mm']:8.1f} ({naive['final_mm']:6.1f})"
+                f" | {scored['com_mm']:6.1f} ({naive['com_mm']:6.1f}) | {ratio:9.3f}"
             )
-        side_rows = [r for r in rows if r["side"] == side]
-        ratios = np.asarray([float(r["cost_ratio"]) for r in side_rows])
-        displacement = min(float(r["moved_from_home_deg"]) for r in side_rows)
-        print(f"  mean cost ratio: {np.nanmean(ratios):.3f}")
-        print(
-            f"  freeze detector, min |q - home| over alpha: {displacement:.2f} deg (fail below 5)"
-        )
 
     Path(args.checkpoint).with_suffix(".eval.json").write_text(json.dumps(rows, indent=2))

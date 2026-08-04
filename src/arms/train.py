@@ -50,11 +50,11 @@ def rollout(params: ppo.Params, key: jax.Array):
 
 
 @partial(jax.jit, static_argnames=("hyper", "optimiser"))
-def update_step(params, opt_state, batch, alpha, hyper, optimiser, key):
+def update_step(params, opt_state, batch, alpha, mask, hyper, optimiser, key):
     observations, actions, log_probabilities, rewards, values, bootstrap = batch
     advantage = ppo.advantages(rewards, values, bootstrap, hyper.gamma, hyper.gae_lambda)
     targets = advantage + values
-    advantage = ppo.normalise_by_alpha(advantage, alpha, frontier.ALPHA_MAX)
+    advantage = ppo.normalise_advantage(advantage, alpha, mask, frontier.ALPHA_MAX)
 
     flat = jax.tree.map(
         lambda x: x.reshape(-1, *x.shape[2:]),
@@ -122,6 +122,7 @@ def main() -> None:
             opt_state,
             (observations, actions, log_probabilities, rewards, values, bootstrap),
             final.alpha,
+            final.mask,
             hyper,
             opt,
             update_key,

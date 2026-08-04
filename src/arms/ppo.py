@@ -89,15 +89,22 @@ def advantages(rewards, values, bootstrap, gamma: float, gae_lambda: float):
     return out
 
 
-def normalise_by_alpha(advantage: jnp.ndarray, alpha: jnp.ndarray, alpha_max: float):
-    """Per-stratum standardisation: the freeze-to-optimum gap shrinks roughly 30x across
-    alpha, so one pooled scale is set by the low-alpha episodes and mutes the high-alpha
-    ones."""
-    bucket = jnp.clip((alpha / alpha_max * ALPHA_BUCKETS).astype(jnp.int32), 0, ALPHA_BUCKETS - 1)
+def normalise_advantage(
+    advantage: jnp.ndarray, alpha: jnp.ndarray, mask: jnp.ndarray, alpha_max: float
+):
+    """Standardise within strata of scoring mode and alpha jointly. The freeze-to-optimum
+    gap shrinks roughly 30x across alpha, and single-arm episodes carry roughly half the
+    advantage spread of both-arm ones, so any pooled scale mutes the sharper strata."""
+    left = mask[..., 0] > 0
+    right = mask[..., 3] > 0
+    mode = jnp.where(left & right, 0, jnp.where(left, 1, 2))
+    decile = jnp.clip((alpha / alpha_max * ALPHA_BUCKETS).astype(jnp.int32), 0, ALPHA_BUCKETS - 1)
+    bucket = mode * ALPHA_BUCKETS + decile
+    segments = 3 * ALPHA_BUCKETS
     horizon = advantage.shape[0]
-    counts = jax.ops.segment_sum(jnp.ones_like(alpha), bucket, ALPHA_BUCKETS) * horizon
-    totals = jax.ops.segment_sum(advantage.sum(0), bucket, ALPHA_BUCKETS)
-    squares = jax.ops.segment_sum((advantage**2).sum(0), bucket, ALPHA_BUCKETS)
+    counts = jax.ops.segment_sum(jnp.ones_like(alpha), bucket, segments) * horizon
+    totals = jax.ops.segment_sum(advantage.sum(0), bucket, segments)
+    squares = jax.ops.segment_sum((advantage**2).sum(0), bucket, segments)
     mean = totals / jnp.maximum(counts, 1.0)
     variance = jnp.maximum(squares / jnp.maximum(counts, 1.0) - mean**2, 0.0)
     return (advantage - mean[bucket]) / (jnp.sqrt(variance[bucket]) + 1e-8)

@@ -16,9 +16,9 @@ Requires Python 3.14 or newer and a CUDA GPU. CUDA libraries install as dependen
 uv run demo
 ```
 
-Opens a viewer on the armature in its rest pose and runs the physics at real time. Body frames and joint axes are drawn, and a yellow sphere marks the combined centre of mass of the four arm bodies. Drag to orbit, scroll to zoom.
+Opens a viewer and plays tracking episodes at real time: each one sweeps a noisy reference from the ready pose to a fresh final target, drawn as a translucent green arm, and the arms follow it. Grey and yellow spheres mark the arm centre of mass at the episode start and now, and each episode prints its arrival error and how far the centre of mass moved. Drag to orbit, scroll to zoom.
 
-The arms hold the rest pose, hanging down at their sides, until commanded. To drive them, open the viewer's Control panel and move a slider; each one is a joint's target angle, in radians.
+The demo follows the reference exactly as commanded, with no learned policy and no regard for the centre of mass; `evaluate --gui` plays a trained policy on the same episodes.
 
 ## Development
 
