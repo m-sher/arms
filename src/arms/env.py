@@ -46,19 +46,15 @@ OBSERVATION_SIZE = 64
 
 
 def mask_from_draw(draw, xp=np):
-    """Turn a uniform draw into a per-joint scoring mask.
-
-    Half the episodes score both arms, a quarter each score one arm alone with the
-    other left free to counterweight.
-    """
+    """Uniform draw to a per-joint scoring mask: half both arms, a quarter each single
+    arm."""
     left = xp.where((draw < 0.25) | (draw >= 0.5), 1.0, 0.0)[..., None]
     right = xp.where(draw >= 0.25, 1.0, 0.0)[..., None]
     return xp.concatenate([xp.repeat(left, 3, -1), xp.repeat(right, 3, -1)], axis=-1)
 
 
 def far_final(candidates, mask, xp=np):
-    """Pick, per episode, the candidate final target that binds the sweep hardest:
-    the one whose largest scored-joint distance from home is greatest."""
+    """The candidate whose largest scored-joint distance from home is greatest."""
     distance = (xp.abs(candidates - HOME) * mask[..., None, :]).max(-1)
     pick = xp.argmax(distance, axis=-1)
     return xp.take_along_axis(candidates, pick[..., None, None], axis=-2).squeeze(-2)
@@ -67,13 +63,11 @@ def far_final(candidates, mask, xp=np):
 def trajectory_from_draws(
     final, mask, speed_draw, level_draw, amp_draw, freq_draw, phase_draw, xp=np
 ):
-    """Build reference-trajectory parameters from uniform [0, 1) draws.
+    """Reference-trajectory parameters from uniform [0, 1) draws.
 
-    The reference sweeps from home to the final target and then holds it, with
-    harmonic noise on the way. Travel time comes from a drawn peak sweep speed, so a
-    farther target means a faster reference rather than a longer trip. Amplitudes are
-    budgeted against each joint's distance from the box edge along the sweep, so the
-    reference never leaves the certified joint range. Unscored joints hold home.
+    The reference sweeps home to final over a travel time set by a drawn peak speed,
+    then holds. Harmonic amplitudes are budgeted against each joint's margin to the
+    box edge, so the reference stays in the certified range. Unscored joints hold home.
     """
     final = xp.where(mask > 0, final, HOME)
     level_draw = xp.asarray(level_draw)
@@ -96,11 +90,10 @@ def trajectory_from_draws(
 
 
 def reference_at(params, step, xp=np):
-    """The reference pose and velocity at a control step, from trajectory parameters.
+    """Reference pose and velocity at a control step.
 
-    The sweep is a smoothstep, so reference velocity is zero at departure and at
-    arrival, and the noise window sin(pi s) vanishes at both ends: intermediate
-    targets are noisy, the final target is exact.
+    The smoothstep sweep and the sin(pi s) noise window both vanish at each end, so
+    intermediate targets carry noise and the final target is exact.
     """
     final, travel, amplitude, omega, phase = params
     time = xp.asarray(step) * CONTROL_PERIOD
@@ -141,11 +134,9 @@ def build_observation(
 ):
     """Shared by both engines: pure arithmetic, valid for numpy and jax arrays alike.
 
-    The target enters as bone-end positions and velocities, the same quantities the
-    task scores, flattened per arm like `offset`, the bone-end error. Unscored arms
-    have their target and error channels zeroed, and the two trailing bits say which
-    arms are scored, so a zeroed channel is never mistaken for a real mid-range
-    target.
+    Target positions, target velocities, and the bone-end error all enter flattened
+    per arm. Unscored arms have those channels zeroed, and the two trailing bits carry
+    which arms are scored.
     """
     arm_mask = xp.repeat(mask[..., ::3], 6, -1)
     home_points = HOME_POINTS.reshape(12)

@@ -63,11 +63,8 @@ def arm_center_of_mass(q, xp=np):
 
 
 def endpoints(q, xp=np):
-    """The moving ends of the two bones per arm, shaped (..., arm, point, xyz).
-
-    The shoulder is the third bone end, but the torso is welded to the world so it
-    never moves and would contribute nothing to a position error.
-    """
+    """Elbow and wrist per arm, shaped (..., arm, point, xyz). The shoulder is welded
+    to the world."""
     f = frames(q, xp)
     return xp.stack([f["elbow"], f["wrist"]], axis=-2)
 
@@ -122,7 +119,7 @@ def _box_distance(point: np.ndarray) -> np.ndarray:
 
 def _segment_box_distance(start: np.ndarray, end: np.ndarray) -> np.ndarray:
     # The torso is convex, so its signed distance is convex along the segment and
-    # ternary search converges to the true minimum rather than a local one.
+    # ternary search converges to the global minimum.
     lo = np.zeros(start.shape[:-1])
     hi = np.ones(start.shape[:-1])
     direction = end - start

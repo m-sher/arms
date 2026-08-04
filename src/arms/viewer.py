@@ -29,8 +29,7 @@ class Pacer:
         self._deadline = time.perf_counter()
 
     def wait(self) -> None:
-        # Absolute deadline. Sleeping for a per-step remainder accumulates the
-        # overshoot of every sleep, which runs the simulation slow.
+        # Deadlines are absolute, so a slow frame does not push the whole schedule back.
         self._deadline += self.period
         ahead = self._deadline - time.perf_counter()
         if ahead > 0:

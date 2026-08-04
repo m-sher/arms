@@ -8,8 +8,8 @@ import optax
 
 HIDDEN = (256, 256)
 ALPHA_BUCKETS = 10
-# The optimal action has mean magnitude 0.087 in action units, so a larger sigma
-# buries the signal it is meant to explore around.
+# Exploration is scaled to sit under the magnitude of a useful action, which is a
+# fraction of the action range because the action is a residual on the reference.
 INITIAL_LOG_STD = -3.0
 
 
@@ -92,9 +92,7 @@ def advantages(rewards, values, bootstrap, gamma: float, gae_lambda: float):
 def normalise_advantage(
     advantage: jnp.ndarray, alpha: jnp.ndarray, mask: jnp.ndarray, alpha_max: float
 ):
-    """Standardise within strata of scoring mode and alpha jointly. The freeze-to-optimum
-    gap shrinks roughly 30x across alpha, and single-arm episodes carry roughly half the
-    advantage spread of both-arm ones, so any pooled scale mutes the sharper strata."""
+    """Standardise advantages within strata of scoring mode and alpha jointly."""
     left = mask[..., 0] > 0
     right = mask[..., 3] > 0
     mode = jnp.where(left & right, 0, jnp.where(left, 1, 2))
@@ -110,6 +108,12 @@ def normalise_advantage(
     return (advantage - mean[bucket]) / (jnp.sqrt(variance[bucket]) + 1e-8)
 
 
+def explained_variance(prediction, target):
+    """Fraction of the return's variance the critic accounts for."""
+    residual = jnp.var(target - prediction)
+    return 1.0 - residual / jnp.maximum(jnp.var(target), 1e-8)
+
+
 def loss(params: Params, batch, hyper: Hyper):
     observation, action, old_log_probability, advantage, target_value = batch
     mean = policy_mean(params, observation)
@@ -118,10 +122,22 @@ def loss(params: Params, batch, hyper: Hyper):
     unclipped = ratio * advantage
     clipped = jnp.clip(ratio, 1.0 - hyper.clip, 1.0 + hyper.clip) * advantage
     policy_loss = -jnp.minimum(unclipped, clipped).mean()
-    value_loss = jnp.square(value(params, observation) - target_value).mean()
+    prediction = value(params, observation)
+    value_loss = jnp.square(prediction - target_value).mean()
     entropy = (params.log_std + 0.5 * jnp.log(2.0 * jnp.pi * jnp.e)).sum()
     total = policy_loss + hyper.value_coefficient * value_loss - hyper.entropy_coefficient * entropy
-    return total, (policy_loss, value_loss, entropy)
+
+    log_ratio = log_probability_now - old_log_probability
+    diagnostics = {
+        "policy_loss": policy_loss,
+        "value_loss": value_loss,
+        "entropy": entropy,
+        # Schulman's k3 estimator, non-negative by construction.
+        "approx_kl": jnp.mean(jnp.exp(log_ratio) - 1.0 - log_ratio),
+        "clip_fraction": jnp.mean((jnp.abs(ratio - 1.0) > hyper.clip).astype(jnp.float32)),
+        "explained_variance": explained_variance(prediction, target_value),
+    }
+    return total, diagnostics
 
 
 def save_checkpoint(path: Path, params: Params, opt_state, update: int) -> None:
@@ -148,9 +164,13 @@ def load_checkpoint(path: Path, params: Params, opt_state):
     return params, opt_state, int(stored["update"])
 
 
-def optimiser(learning_rate: float, updates: int, hyper: Hyper, max_grad_norm: float = 0.5):
+def learning_schedule(learning_rate: float, updates: int, hyper: Hyper):
     # linear_schedule counts optimiser steps, and each update runs
     # epochs * minibatches of them.
     steps = max(updates * hyper.epochs * hyper.minibatches, 1)
-    schedule = optax.linear_schedule(learning_rate, 0.0, steps)
+    return optax.linear_schedule(learning_rate, 0.0, steps)
+
+
+def optimiser(learning_rate: float, updates: int, hyper: Hyper, max_grad_norm: float = 0.5):
+    schedule = learning_schedule(learning_rate, updates, hyper)
     return optax.chain(optax.clip_by_global_norm(max_grad_norm), optax.adam(schedule))

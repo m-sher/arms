@@ -86,7 +86,7 @@ def run(policy: ppo.Params | None, finals: np.ndarray, mask: np.ndarray, alpha: 
 
 
 def show(params: ppo.Params, targets: np.ndarray, alphas) -> None:
-    """Play the policy in the viewer: ghost reference, ghost command, and the CoM it protects."""
+    """Play the policy in the viewer with the reference, command, and CoM drawn."""
     import mujoco
     import mujoco.viewer
 
@@ -122,8 +122,6 @@ def show(params: ppo.Params, targets: np.ndarray, alphas) -> None:
                     scene.ngeom = count
                     handle.sync()
                     pacer.wait()
-                # The viewer's on-screen text overlay fails under WSLg, so the
-                # running numbers go to stdout.
                 scored = "both" if len(scored_arms) == 2 else ("left", "right")[scored_arms[0]]
                 print(
                     f"  {scored:5} weight {alpha:.2f}  arrived {info['final_error_mm']:6.1f} mm"

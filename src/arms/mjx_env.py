@@ -29,8 +29,8 @@ _HIGH = jnp.array(JOINT_HIGH)
 _HOME = jnp.array(HOME)
 _SPAN = jnp.array(JOINT_SPAN)
 
-# The decimation loop scans over a vmapped step. vmap around a per-environment scan
-# would compile to a batched while-loop whose runtime is independent of batch size.
+# The decimation loop scans over a vmapped step, so the batch dimension stays outside
+# the loop.
 _step_all = jax.vmap(lambda data: mjx.step(MJX_MODEL, data))
 _forward_all = jax.vmap(lambda data: mjx.forward(MJX_MODEL, data))
 
