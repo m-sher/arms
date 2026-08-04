@@ -86,7 +86,7 @@ def run(policy: ppo.Params | None, finals: np.ndarray, mask: np.ndarray, alpha: 
 
 
 def show(params: ppo.Params, targets: np.ndarray, alphas) -> None:
-    """Play the policy in the viewer: ghost reference, ghost command, and the CoM it protects."""
+    """Play the policy in the viewer with the reference, command, and CoM drawn."""
     import mujoco
     import mujoco.viewer
 

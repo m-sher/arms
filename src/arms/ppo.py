@@ -92,10 +92,7 @@ def advantages(rewards, values, bootstrap, gamma: float, gae_lambda: float):
 def normalise_advantage(
     advantage: jnp.ndarray, alpha: jnp.ndarray, mask: jnp.ndarray, alpha_max: float
 ):
-    """Standardise advantages within strata of scoring mode and alpha jointly, so each
-    stratum contributes gradient at unit scale whatever its own spread. Both axes span
-    a wide range of advantage magnitude: the freeze-to-optimum gap alone shrinks roughly
-    30x across alpha."""
+    """Standardise advantages within strata of scoring mode and alpha jointly."""
     left = mask[..., 0] > 0
     right = mask[..., 3] > 0
     mode = jnp.where(left & right, 0, jnp.where(left, 1, 2))
@@ -112,8 +109,7 @@ def normalise_advantage(
 
 
 def explained_variance(prediction, target):
-    """Fraction of the return's variance the critic accounts for. At or below zero the
-    critic is no better than predicting the mean, so the advantages are noise."""
+    """Fraction of the return's variance the critic accounts for."""
     residual = jnp.var(target - prediction)
     return 1.0 - residual / jnp.maximum(jnp.var(target), 1e-8)
 

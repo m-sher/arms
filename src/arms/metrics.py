@@ -17,7 +17,7 @@ class Recorder:
     """Writes one TensorBoard event stream per run, grouped into panels."""
 
     def __init__(self, directory: Path) -> None:
-        # Flush often enough that a live run is visible while it is still running.
+        # Flush often enough that a run is watchable while it trains.
         self.writer = SummaryWriter(logdir=str(directory), flush_secs=10)
 
     def scalars(self, group: str, values: dict, step: int) -> None:

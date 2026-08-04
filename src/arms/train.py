@@ -23,10 +23,8 @@ NUM_ENVS = 2048
 UPDATES = 300
 LEARNING_RATE = 3e-4
 CHECKPOINT_EVERY = 10
-# Weight on the per-step change in the policy's mean action, which prices command
-# smoothness that the quadratic task cost is too flat near its optimum to price itself.
-# Training-only: the environment reward stays pure task cost, and any constant command
-# scores zero.
+# Prices command smoothness, which the task cost is too flat near its optimum to price
+# itself. Training-only, and any constant command scores zero.
 LAMBDA_JITTER = 10.0
 EVALUATE_EVERY = 25
 EVALUATION_TARGETS = 96
@@ -36,8 +34,7 @@ RUN_DIR = Path("runs")
 
 
 def evaluation_episodes(seed: int):
-    """One batch holding every scored mode crossed with the alpha grid, so a whole
-    held-out sweep costs a single rollout."""
+    """Every scored mode crossed with the alpha grid, as one batch."""
     rng = np.random.default_rng(seed)
     modes = np.concatenate(
         [

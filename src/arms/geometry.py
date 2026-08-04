@@ -63,11 +63,8 @@ def arm_center_of_mass(q, xp=np):
 
 
 def endpoints(q, xp=np):
-    """The moving ends of the two bones per arm, shaped (..., arm, point, xyz).
-
-    The shoulder is the third bone end, but the torso is welded to the world so it
-    never moves and would contribute nothing to a position error.
-    """
+    """Elbow and wrist per arm, shaped (..., arm, point, xyz). The shoulder is welded
+    to the world."""
     f = frames(q, xp)
     return xp.stack([f["elbow"], f["wrist"]], axis=-2)
 

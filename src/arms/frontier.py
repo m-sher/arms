@@ -29,12 +29,8 @@ def weight(alpha: ArrayLike) -> np.ndarray:
 
 
 def resolve_target(target: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
-    """Split a possibly partial target into a filled pose and a joint mask.
-
-    NaN entries mark joints the task does not score. They are replaced by the home
-    pose so every downstream consumer sees finite values, and the mask carries which
-    joints count.
-    """
+    """Split a partial target into a pose with NaN joints filled from home, and the
+    mask of joints the task scores."""
     target = np.asarray(target, dtype=float)
     mask = np.isfinite(target).astype(float)
     return np.where(mask > 0, target, HOME), mask

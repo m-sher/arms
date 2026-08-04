@@ -29,7 +29,7 @@ class Pacer:
         self._deadline = time.perf_counter()
 
     def wait(self) -> None:
-        # Waits target absolute deadlines carried forward from the first one.
+        # Deadlines are absolute, so a slow frame does not push the whole schedule back.
         self._deadline += self.period
         ahead = self._deadline - time.perf_counter()
         if ahead > 0:
