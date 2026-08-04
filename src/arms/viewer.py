@@ -6,6 +6,12 @@ import numpy as np
 
 from arms.geometry import FOREARM_RADIUS, UPPER_RADIUS, frames
 
+TARGET_RGBA = (0.30, 0.80, 0.45, 0.25)
+COMMAND_RGBA = (0.95, 0.80, 0.20, 0.30)
+COM_RGBA = (0.95, 0.85, 0.20, 1.0)
+START_COM_RGBA = (0.55, 0.55, 0.60, 0.55)
+COM_RADIUS = 0.028
+
 _IDENTITY = np.eye(3).flatten()
 
 

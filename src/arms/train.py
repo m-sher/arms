@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
-from arms import frontier, mjx_env, ppo
+from arms import evaluate, frontier, mjx_env, ppo
 from arms.env import CONTROL_STEPS, OBSERVATION_SIZE
 
 NUM_ENVS = 2048
@@ -50,11 +50,11 @@ def rollout(params: ppo.Params, key: jax.Array):
 
 
 @partial(jax.jit, static_argnames=("hyper", "optimiser"))
-def update_step(params, opt_state, batch, alpha, hyper, optimiser, key):
+def update_step(params, opt_state, batch, alpha, mask, hyper, optimiser, key):
     observations, actions, log_probabilities, rewards, values, bootstrap = batch
     advantage = ppo.advantages(rewards, values, bootstrap, hyper.gamma, hyper.gae_lambda)
     targets = advantage + values
-    advantage = ppo.normalise_by_alpha(advantage, alpha, frontier.ALPHA_MAX)
+    advantage = ppo.normalise_advantage(advantage, alpha, mask, frontier.ALPHA_MAX)
 
     flat = jax.tree.map(
         lambda x: x.reshape(-1, *x.shape[2:]),
@@ -122,6 +122,7 @@ def main() -> None:
             opt_state,
             (observations, actions, log_probabilities, rewards, values, bootstrap),
             final.alpha,
+            final.mask,
             hyper,
             opt,
             update_key,
@@ -133,11 +134,11 @@ def main() -> None:
         terminal = np.asarray(final.data.qpos)
         target = np.asarray(final.target)
         mask = np.asarray(final.mask)
-        mae = np.degrees((mask * np.abs(terminal - target)).sum(-1) / mask.sum(-1))
+        mae = evaluate.position_error(terminal, target, mask)
         record = {
             "update": update,
             "return": float(np.asarray(rewards).sum(0).mean()),
-            "mae_deg": float(mae.mean()),
+            "position_error_mm": float(mae.mean()),
             "policy_loss": policy_loss,
             "value_loss": value_loss,
             "entropy": entropy,
@@ -148,11 +149,11 @@ def main() -> None:
         for lo, hi in ((0.0, 0.3), (0.3, 0.7), (0.7, frontier.ALPHA_MAX + 1e-6)):
             pick = (alpha >= lo) & (alpha < hi)
             if pick.any():
-                record[f"mae_{lo:.1f}_{hi:.1f}"] = float(mae[pick].mean())
+                record[f"error_{lo:.1f}_{hi:.1f}"] = float(mae[pick].mean())
         with log_path.open("a") as handle:
             handle.write(json.dumps(record) + "\n")
         log(
-            f"update {update:4d}  return {record['return']:9.2f}  mae {record['mae_deg']:6.2f} deg"
+            f"update {update:4d}  return {record['return']:9.2f}  err {record['position_error_mm']:6.1f} mm"
             f"  vloss {value_loss:8.4f}  ent {entropy:6.2f}  {elapsed:5.2f}s"
         )
 

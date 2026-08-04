@@ -1,7 +1,7 @@
 import numpy as np
 from numpy.typing import ArrayLike
 
-from arms.geometry import arm_center_of_mass, com_jacobian
+from arms.geometry import arm_center_of_mass, com_jacobian, endpoint_jacobian, endpoints
 from arms.model import load_model
 
 _model = load_model()
@@ -11,11 +11,14 @@ JOINT_HIGH = _model.jnt_range[:, 1].copy()
 HOME = _model.key_qpos[0].copy()
 HOME_COM = arm_center_of_mass(HOME)
 
-Q_REF2 = float(np.sum((JOINT_HIGH - JOINT_LOW) ** 2) / 12.0)
+# Mean squared bone-end displacement of a uniform in-box target from the home pose,
+# summed over all four ends, over 1e6 samples at seed 20260802. Normalising by it makes
+# a freeze cost exactly (1 - alpha).
+P_REF2 = 0.617455177
 # Mean squared CoM displacement of a uniform in-box target from HOME_COM, over 1e6
 # samples at seed 20260802. Normalising by it makes a full reach cost exactly alpha.
 D_REF2 = 0.017931694
-K = Q_REF2 / D_REF2
+K = P_REF2 / D_REF2
 
 ALPHA_MAX = 0.95
 
@@ -37,27 +40,37 @@ def resolve_target(target: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
     return np.where(mask > 0, target, HOME), mask
 
 
-def _joint_normaliser(mask):
-    # Scales with the number of scored joints so that a freeze costs exactly
+def _arm_mask(mask):
+    # One bit per arm: the position term scores an arm's two bone ends together.
+    return mask[..., ::3]
+
+
+def _position_normaliser(mask):
+    # Scales with the number of scored arms so that a freeze costs exactly
     # (1 - alpha) whether one arm or both are targeted.
-    return Q_REF2 * mask.sum(-1) / 6.0
+    return P_REF2 * _arm_mask(mask).sum(-1) / 2.0
 
 
-def task_cost_from_com(q, target, alpha, com, mask=None):
+def task_cost_from_points(points, target_points, alpha, com, mask=None):
     """Shared by both engines: pure arithmetic, valid for numpy and jax arrays alike."""
+    per_arm = ((points - target_points) ** 2).sum(-1).sum(-1)
     if mask is None:
-        joint = ((q - target) ** 2).sum(-1) / Q_REF2
+        position = per_arm.sum(-1) / P_REF2
     else:
-        joint = (mask * (q - target) ** 2).sum(-1) / _joint_normaliser(mask)
+        position = (_arm_mask(mask) * per_arm).sum(-1) / _position_normaliser(mask)
     offset = ((com - HOME_COM) ** 2).sum(-1) / D_REF2
-    return (1.0 - alpha) * joint + alpha * offset
+    return (1.0 - alpha) * position + alpha * offset
 
 
 def task_cost(
     q: np.ndarray, target: np.ndarray, alpha: ArrayLike, mask: np.ndarray | None = None
 ) -> np.ndarray:
-    return task_cost_from_com(
-        q, target, np.asarray(alpha, dtype=float), arm_center_of_mass(q), mask
+    return task_cost_from_points(
+        endpoints(q),
+        endpoints(target),
+        np.asarray(alpha, dtype=float),
+        arm_center_of_mass(q),
+        mask,
     )
 
 
@@ -65,8 +78,10 @@ def _gradient(q: np.ndarray, target: np.ndarray, alpha: np.ndarray, mask: np.nda
     a = alpha[..., None]
     offset = arm_center_of_mass(q) - HOME_COM
     com_term = np.einsum("...ij,...i->...j", com_jacobian(q), offset)
-    joint_term = mask * (q - target) / _joint_normaliser(mask)[..., None]
-    return 2.0 * (1.0 - a) * joint_term + 2.0 * a * com_term / D_REF2
+    residual = _arm_mask(mask)[..., None, None] * (endpoints(q) - endpoints(target))
+    per_arm = np.einsum("...pi,...pij->...j", residual, endpoint_jacobian(q))
+    position_term = per_arm.reshape(*per_arm.shape[:-2], 6) / _position_normaliser(mask)[..., None]
+    return 2.0 * (1.0 - a) * position_term + 2.0 * a * com_term / D_REF2
 
 
 def _starts(target: np.ndarray, restarts: int, rng: np.random.Generator) -> np.ndarray:

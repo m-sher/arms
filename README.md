@@ -16,9 +16,9 @@ Requires Python 3.14 or newer and a CUDA GPU. CUDA libraries install as dependen
 uv run demo
 ```
 
-Opens a viewer on the armature in its rest pose and runs the physics at real time. Body frames and joint axes are drawn, and a yellow sphere marks the combined centre of mass of the four arm bodies. Drag to orbit, scroll to zoom.
+Opens a viewer and plays tracking episodes at real time: each one sweeps a noisy reference from the ready pose to a fresh final target, drawn as a translucent green arm, and the arms follow it. Grey and yellow spheres mark the arm centre of mass at the episode start and now, and each episode prints its arrival error and how far the centre of mass moved. Drag to orbit, scroll to zoom.
 
-The arms hold the rest pose, hanging down at their sides, until commanded. To drive them, open the viewer's Control panel and move a slider; each one is a joint's target angle, in radians.
+The demo follows the reference exactly as commanded, with no learned policy and no regard for the centre of mass; `evaluate --gui` plays a trained policy on the same episodes.
 
 ## Development
 
@@ -56,7 +56,7 @@ The model, position-servo actuators, analytic kinematics, an offline solver, a t
 
 Each joint is driven by a `<position>` servo taking a target angle, so a joint holds its commanded pose against gravity and moves only when commanded. Control ranges follow the joint limits, and torque is capped at 120 N m per shoulder and 60 N m per elbow.
 
-The joint limits are certified collision-free, so contacts are disabled. `geometry.py` provides forward kinematics, the arm centre of mass and its Jacobian, and an exact self-collision predicate, all matching MuJoCo to machine precision. `frontier.py` solves the trade-off between reaching a target pose and holding the arm centre of mass near where it started; a single weight selects an operating point.
+The joint limits are certified collision-free, so contacts are disabled. `geometry.py` provides forward kinematics, the arm centre of mass and its Jacobian, and an exact self-collision predicate, all matching MuJoCo to machine precision. `frontier.py` solves the trade-off between putting the bone ends where a target pose would put them and holding the arm centre of mass near where it started; a single weight selects an operating point.
 
 One policy spans the whole trade-off, taking the weight as an input. A target may cover both arms
 or only one: NaN entries in a target mark joints the task does not score, and the unscored arm is
