@@ -1,0 +1,36 @@
+<mujoco model="omniwheel">
+  <compiler angle="degree" autolimits="true"/>
+
+  <default>
+    <default class="omni">
+      <!-- Rollers carry contype 2, which no other roller accepts, so a wheel's own
+           rollers pass through each other where they overlap on the ring. Conaffinity 1
+           leaves them colliding with ordinary geometry. -->
+      <geom contype="2" conaffinity="1" rgba="0.25 0.25 0.28 1"/>
+      <joint type="hinge" armature="1e-4" damping="1e-5"/>
+      <default class="hub">
+        <geom contype="0" conaffinity="0" rgba="0.75 0.70 0.20 1"/>
+        <joint armature="2e-3" damping="1e-3"/>
+      </default>
+    </default>
+  </default>
+
+  <worldbody>
+    <!-- Rollers ride a ring in the local xy plane, each free about the tangent, which
+         is what lets the wheel slide along its own axle. -->
+    <body name="hub" childclass="omni">
+      <joint name="drive" class="hub" axis="0 0 1"/>
+      <geom name="rim" class="hub" type="cylinder" size="0.012 0.008" mass="0.15"/>
+      <replicate count="8" euler="0 0 45">
+        <body name="roller" pos="0.025 0 0">
+          <joint name="spin" axis="0 1 0"/>
+          <geom name="roller" type="sphere" size="0.020" mass="0.03"/>
+        </body>
+      </replicate>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <motor name="drive" joint="drive" gear="1" ctrlrange="-6 6"/>
+  </actuator>
+</mujoco>

@@ -20,6 +20,7 @@ dependencies = [
 [project.scripts]
 demo = "arms.demo:main"
 train = "arms.train:main"
+balance-train = "arms.balance_train:main"
 evaluate = "arms.evaluate:main"
 
 [build-system]

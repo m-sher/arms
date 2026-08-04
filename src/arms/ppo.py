@@ -1,3 +1,4 @@
+from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -108,6 +109,10 @@ def normalise_advantage(
     return (advantage - mean[bucket]) / (jnp.sqrt(variance[bucket]) + 1e-8)
 
 
+def standardise(advantage: jnp.ndarray) -> jnp.ndarray:
+    return (advantage - advantage.mean()) / (advantage.std() + 1e-8)
+
+
 def explained_variance(prediction, target):
     """Fraction of the return's variance the critic accounts for."""
     residual = jnp.var(target - prediction)
@@ -138,6 +143,35 @@ def loss(params: Params, batch, hyper: Hyper):
         "explained_variance": explained_variance(prediction, target_value),
     }
     return total, diagnostics
+
+
+@partial(jax.jit, static_argnames=("hyper", "optimiser"))
+def optimise(params: Params, opt_state, batch, hyper: Hyper, optimiser, key: jax.Array):
+    """Run the clipped-objective epochs over a rollout, flattening time into batch."""
+    flat = jax.tree.map(lambda x: x.reshape(-1, *x.shape[2:]), batch)
+    total = flat[0].shape[0]
+    per_minibatch = total // hyper.minibatches
+
+    def epoch(carry, epoch_key):
+        params, opt_state = carry
+        order = jax.random.permutation(epoch_key, total)
+
+        def minibatch(carry, index):
+            params, opt_state = carry
+            picks = jax.lax.dynamic_slice_in_dim(order, index * per_minibatch, per_minibatch)
+            grads, aux = jax.grad(loss, has_aux=True)(
+                params, jax.tree.map(lambda x: x[picks], flat), hyper
+            )
+            aux = {**aux, "gradient_norm": optax.global_norm(grads)}
+            updates, opt_state = optimiser.update(grads, opt_state, params)
+            return (optax.apply_updates(params, updates), opt_state), aux
+
+        return jax.lax.scan(minibatch, (params, opt_state), jnp.arange(hyper.minibatches))
+
+    (params, opt_state), aux = jax.lax.scan(
+        epoch, (params, opt_state), jax.random.split(key, hyper.epochs)
+    )
+    return params, opt_state, aux
 
 
 def save_checkpoint(path: Path, params: Params, opt_state, update: int) -> None:

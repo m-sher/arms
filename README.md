@@ -45,7 +45,9 @@ against the naive tracker, `strata` for the per-mode and per-weight breakdown, a
 
 ```
 uv run tensorboard --logdir runs
-``` `evaluate` scores a checkpoint against the offline solver at
+```
+
+`evaluate` scores a checkpoint against the offline solver at
 eleven weights and prints the ratio of achieved cost to the best achievable cost.
 
 ```

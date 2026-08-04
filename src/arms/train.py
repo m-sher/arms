@@ -7,7 +7,6 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
-import optax
 
 from arms import frontier, metrics, mjx_env, ppo
 from arms.env import (
@@ -116,39 +115,19 @@ def rollout(params: ppo.Params, key: jax.Array):
     return observations, actions, log_probabilities, rewards, values, bootstrap, final
 
 
-@partial(jax.jit, static_argnames=("hyper", "optimiser"))
 def update_step(params, opt_state, batch, alpha, mask, hyper, optimiser, key):
     observations, actions, log_probabilities, rewards, values, bootstrap = batch
     advantage = ppo.advantages(rewards, values, bootstrap, hyper.gamma, hyper.gae_lambda)
     targets = advantage + values
     advantage = ppo.normalise_advantage(advantage, alpha, mask, frontier.ALPHA_MAX)
-
-    flat = jax.tree.map(
-        lambda x: x.reshape(-1, *x.shape[2:]),
+    return ppo.optimise(
+        params,
+        opt_state,
         (observations, actions, log_probabilities, advantage, targets),
+        hyper,
+        optimiser,
+        key,
     )
-    total = flat[0].shape[0]
-    per_minibatch = total // hyper.minibatches
-
-    def epoch(carry, epoch_key):
-        params, opt_state = carry
-        order = jax.random.permutation(epoch_key, total)
-
-        def minibatch(carry, index):
-            params, opt_state = carry
-            picks = jax.lax.dynamic_slice_in_dim(order, index * per_minibatch, per_minibatch)
-            batch = jax.tree.map(lambda x: x[picks], flat)
-            grads, aux = jax.grad(ppo.loss, has_aux=True)(params, batch, hyper)
-            aux = {**aux, "gradient_norm": optax.global_norm(grads)}
-            updates, opt_state = optimiser.update(grads, opt_state, params)
-            return (optax.apply_updates(params, updates), opt_state), aux
-
-        return jax.lax.scan(minibatch, (params, opt_state), jnp.arange(hyper.minibatches))
-
-    (params, opt_state), aux = jax.lax.scan(
-        epoch, (params, opt_state), jax.random.split(key, hyper.epochs)
-    )
-    return params, opt_state, aux
 
 
 def main() -> None:
