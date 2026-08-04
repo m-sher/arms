@@ -25,9 +25,8 @@ LEARNING_RATE = 3e-4
 CHECKPOINT_EVERY = 10
 # Weight on the per-step change in the policy's mean action, which prices command
 # smoothness that the quadratic task cost is too flat near its optimum to price itself.
-# Charged on the mean, so it measures the command and not the exploration noise, and
-# applied in training only, so the environment reward stays pure task cost and any
-# constant command scores zero.
+# Training-only: the environment reward stays pure task cost, and any constant command
+# scores zero.
 LAMBDA_JITTER = 10.0
 EVALUATE_EVERY = 25
 EVALUATION_TARGETS = 96

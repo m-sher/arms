@@ -29,8 +29,7 @@ class Pacer:
         self._deadline = time.perf_counter()
 
     def wait(self) -> None:
-        # Each wait targets an absolute deadline, so sleep overshoot does not
-        # accumulate across steps.
+        # Waits target absolute deadlines carried forward from the first one.
         self._deadline += self.period
         ahead = self._deadline - time.perf_counter()
         if ahead > 0:

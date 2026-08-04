@@ -17,8 +17,7 @@ class Recorder:
     """Writes one TensorBoard event stream per run, grouped into panels."""
 
     def __init__(self, directory: Path) -> None:
-        # The default buffer is 120 seconds, which is longer than a run is worth
-        # watching blind.
+        # Flush often enough that a live run is visible while it is still running.
         self.writer = SummaryWriter(logdir=str(directory), flush_secs=10)
 
     def scalars(self, group: str, values: dict, step: int) -> None:

@@ -122,8 +122,6 @@ def show(params: ppo.Params, targets: np.ndarray, alphas) -> None:
                     scene.ngeom = count
                     handle.sync()
                     pacer.wait()
-                # Running numbers go to stdout; the viewer's text overlay is not
-                # usable on every display backend.
                 scored = "both" if len(scored_arms) == 2 else ("left", "right")[scored_arms[0]]
                 print(
                     f"  {scored:5} weight {alpha:.2f}  arrived {info['final_error_mm']:6.1f} mm"
