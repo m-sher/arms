@@ -91,8 +91,8 @@ def trajectory_from_draws(
 def reference_at(params, step, xp=np):
     """Reference pose and velocity at a control step.
 
-    The smoothstep sweep and the sin(pi s) noise window both vanish at each end, so
-    intermediate targets carry noise and the final target is exact.
+    The sin(pi s) noise window vanishes at both ends of the sweep, so intermediate
+    targets carry noise while home and the final target are exact.
     """
     final, travel, amplitude, omega, phase = params
     time = xp.asarray(step) * CONTROL_PERIOD
@@ -131,12 +131,7 @@ def build_observation(
     offset,
     xp=np,
 ):
-    """Shared by both engines: pure arithmetic, valid for numpy and jax arrays alike.
-
-    Target positions, target velocities, and the bone-end error all enter flattened
-    per arm. Unscored arms have those channels zeroed, and the two trailing bits carry
-    which arms are scored.
-    """
+    """Shared by both engines: pure arithmetic, valid for numpy and jax arrays alike."""
     arm_mask = xp.repeat(mask[..., ::3], 6, -1)
     home_points = HOME_POINTS.reshape(12)
     return xp.concatenate(
@@ -195,8 +190,7 @@ class ArmsEnv(gymnasium.Env):
 
         mujoco.mj_resetDataKeyframe(self.model, self.data, self._keyframe)
         mujoco.mj_forward(self.model, self.data)
-        # Commanding the gravity bias holds qpos exactly at the keyframe, so the latched
-        # start CoM is the keyframe pose's own.
+        # Commanding the gravity bias holds qpos at the keyframe pose.
         self.data.ctrl[:] = self._feedforward(self.data.qpos)
 
         target = options.get("target")
@@ -205,8 +199,6 @@ class ArmsEnv(gymnasium.Env):
             candidates = self.np_random.uniform(JOINT_LOW, JOINT_HIGH, (FINAL_CANDIDATES, 6))
             target = far_final(candidates, mask)
             target[mask == 0] = np.nan
-        # NaN entries in the final target mark joints the task does not score; that arm
-        # is free to move however it likes, typically as a counterweight.
         self.final, self.mask = resolve_target(np.asarray(target, dtype=float))
         alpha = options.get("alpha")
         self.alpha = float(alpha) if alpha is not None else self.np_random.uniform(0.0, ALPHA_MAX)
