@@ -9,8 +9,7 @@ import optax
 
 HIDDEN = (256, 256)
 ALPHA_BUCKETS = 10
-# Exploration is scaled to sit under the magnitude of a useful action, which is a
-# fraction of the action range because the action is a residual on the reference.
+# exp(-3) puts the initial exploration noise at 0.05, on actions clipped to [-1, 1].
 INITIAL_LOG_STD = -3.0
 
 
@@ -109,24 +108,43 @@ def normalise_advantage(
     return (advantage - mean[bucket]) / (jnp.sqrt(variance[bucket]) + 1e-8)
 
 
-def standardise(advantage: jnp.ndarray) -> jnp.ndarray:
-    return (advantage - advantage.mean()) / (advantage.std() + 1e-8)
+def standardise(advantage: jnp.ndarray, mask: jnp.ndarray) -> jnp.ndarray:
+    """Standardise over the masked-in entries, leaving the rest at zero."""
+    total = jnp.maximum(mask.sum(), 1.0)
+    mean = (advantage * mask).sum() / total
+    variance = (jnp.square(advantage - mean) * mask).sum() / total
+    return jnp.where(mask > 0, (advantage - mean) / (jnp.sqrt(variance) + 1e-8), 0.0)
 
 
-def explained_variance(prediction, target):
-    """Fraction of the return's variance the critic accounts for."""
-    residual = jnp.var(target - prediction)
-    return 1.0 - residual / jnp.maximum(jnp.var(target), 1e-8)
+def standardise_strata(advantage: jnp.ndarray, bucket: jnp.ndarray, segments: int, mask):
+    """Standardise within each bucket, over masked-in entries only."""
+    counts = jax.ops.segment_sum(mask.sum(0), bucket, segments)
+    totals = jax.ops.segment_sum((advantage * mask).sum(0), bucket, segments)
+    squares = jax.ops.segment_sum((jnp.square(advantage) * mask).sum(0), bucket, segments)
+    mean = totals / jnp.maximum(counts, 1.0)
+    variance = jnp.maximum(squares / jnp.maximum(counts, 1.0) - mean**2, 0.0)
+    scaled = (advantage - mean[bucket]) / (jnp.sqrt(variance[bucket]) + 1e-8)
+    return jnp.where(mask > 0, scaled, 0.0)
+
+
+def explained_variance(prediction, target, mask):
+    """Fraction of the return's variance the critic accounts for, over masked-in entries."""
+    total = jnp.maximum(mask.sum(), 1.0)
+    error = target - prediction
+    residual = (jnp.square(error - (error * mask).sum() / total) * mask).sum() / total
+    centred = target - (target * mask).sum() / total
+    return 1.0 - residual / jnp.maximum((jnp.square(centred) * mask).sum() / total, 1e-8)
 
 
 def loss(params: Params, batch, hyper: Hyper):
-    observation, action, old_log_probability, advantage, target_value = batch
+    observation, action, old_log_probability, advantage, target_value, mask = batch
+    counted = jnp.maximum(mask.sum(), 1.0)
     mean = policy_mean(params, observation)
     log_probability_now = log_probability(action, mean, params.log_std)
     ratio = jnp.exp(log_probability_now - old_log_probability)
     unclipped = ratio * advantage
     clipped = jnp.clip(ratio, 1.0 - hyper.clip, 1.0 + hyper.clip) * advantage
-    policy_loss = -jnp.minimum(unclipped, clipped).mean()
+    policy_loss = -(jnp.minimum(unclipped, clipped) * mask).sum() / counted
     prediction = value(params, observation)
     value_loss = jnp.square(prediction - target_value).mean()
     entropy = (params.log_std + 0.5 * jnp.log(2.0 * jnp.pi * jnp.e)).sum()
@@ -138,9 +156,9 @@ def loss(params: Params, batch, hyper: Hyper):
         "value_loss": value_loss,
         "entropy": entropy,
         # Schulman's k3 estimator, non-negative by construction.
-        "approx_kl": jnp.mean(jnp.exp(log_ratio) - 1.0 - log_ratio),
-        "clip_fraction": jnp.mean((jnp.abs(ratio - 1.0) > hyper.clip).astype(jnp.float32)),
-        "explained_variance": explained_variance(prediction, target_value),
+        "approx_kl": ((jnp.exp(log_ratio) - 1.0 - log_ratio) * mask).sum() / counted,
+        "clip_fraction": ((jnp.abs(ratio - 1.0) > hyper.clip) * mask).sum() / counted,
+        "explained_variance": explained_variance(prediction, target_value, mask),
     }
     return total, diagnostics
 
@@ -162,7 +180,12 @@ def optimise(params: Params, opt_state, batch, hyper: Hyper, optimiser, key: jax
             grads, aux = jax.grad(loss, has_aux=True)(
                 params, jax.tree.map(lambda x: x[picks], flat), hyper
             )
-            aux = {**aux, "gradient_norm": optax.global_norm(grads)}
+            aux = {
+                **aux,
+                "gradient_norm": optax.global_norm(grads),
+                "policy_gradient_norm": optax.global_norm((grads.policy, grads.log_std)),
+                "value_gradient_norm": optax.global_norm(grads.value),
+            }
             updates, opt_state = optimiser.update(grads, opt_state, params)
             return (optax.apply_updates(params, updates), opt_state), aux
 

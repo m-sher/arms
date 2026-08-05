@@ -123,7 +123,7 @@ def update_step(params, opt_state, batch, alpha, mask, hyper, optimiser, key):
     return ppo.optimise(
         params,
         opt_state,
-        (observations, actions, log_probabilities, advantage, targets),
+        (observations, actions, log_probabilities, advantage, targets, jnp.ones_like(advantage)),
         hyper,
         optimiser,
         key,
