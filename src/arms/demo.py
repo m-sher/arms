@@ -31,6 +31,8 @@ def main() -> None:
                     scene, count, env.arm_center_of_mass(), viewer.COM_RADIUS, viewer.COM_RGBA
                 )
                 scene.ngeom = count
+                if not handle.is_running():
+                    return
                 handle.sync()
                 pacer.wait()
             side = "both" if len(scored_arms) == 2 else ("left", "right")[scored_arms[0]]
