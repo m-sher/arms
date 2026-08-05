@@ -234,6 +234,16 @@ def learning_schedule(learning_rate: float, updates: int, hyper: Hyper):
     return optax.linear_schedule(learning_rate, 0.0, steps)
 
 
+def _labels(params: Params):
+    return jax.tree_util.tree_map_with_path(
+        lambda path, _: "critic" if path[0].name == "value" else "actor", params
+    )
+
+
 def optimiser(learning_rate: float, updates: int, hyper: Hyper, max_grad_norm: float = 0.5):
     schedule = learning_schedule(learning_rate, updates, hyper)
-    return optax.chain(optax.clip_by_global_norm(max_grad_norm), optax.adam(schedule))
+
+    def branch():
+        return optax.chain(optax.clip_by_global_norm(max_grad_norm), optax.adam(schedule))
+
+    return optax.multi_transform({"actor": branch(), "critic": branch()}, _labels)
