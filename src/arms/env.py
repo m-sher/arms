@@ -7,11 +7,12 @@ import numpy as np
 from arms.frontier import (
     ALPHA_MAX,
     D_REF2,
+    ENDPOINT_TOLERANCE,
     HOME,
     HOME_COM,
     JOINT_HIGH,
     JOINT_LOW,
-    P_REF2,
+    POINT_SCALE,
     resolve_target,
     task_cost,
 )
@@ -25,7 +26,6 @@ CONTROL_STEPS = 200
 DECIMATION = 10
 CONTROL_PERIOD = 0.02
 VELOCITY_SCALE = 2.0
-ENDPOINT_TOLERANCE = 0.02
 
 TRAJECTORY_HARMONICS = 2
 SPEED_RANGE = (0.5, 4.0)
@@ -39,7 +39,6 @@ JOINT_SPAN = JOINT_HIGH - JOINT_LOW
 JOINT_MID = 0.5 * (JOINT_HIGH + JOINT_LOW)
 D_REF = float(np.sqrt(D_REF2))
 HOME_POINTS = endpoints(HOME)
-POINT_SCALE = float(np.sqrt(P_REF2 / 4.0))
 POINT_SPEED_SCALE = 2.0
 
 OBSERVATION_SIZE = 64

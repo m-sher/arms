@@ -1,3 +1,4 @@
+import jax.numpy as jnp
 import numpy as np
 from numpy.typing import ArrayLike
 
@@ -22,6 +23,10 @@ K = P_REF2 / D_REF2
 
 ALPHA_MAX = 0.95
 
+# Root mean squared displacement of one bone end.
+POINT_SCALE = float(np.sqrt(P_REF2 / 4.0))
+ENDPOINT_TOLERANCE = 0.02
+
 
 def weight(alpha: ArrayLike) -> np.ndarray:
     alpha = np.asarray(alpha, dtype=float)
@@ -43,8 +48,10 @@ def _arm_mask(mask):
 
 def _position_normaliser(mask):
     # Scales with the number of scored arms so that a freeze costs exactly
-    # (1 - alpha) whether one arm or both are targeted.
-    return P_REF2 * _arm_mask(mask).sum(-1) / 2.0
+    # (1 - alpha) whether one arm or both are targeted. A mask that scores neither arm
+    # has a zero numerator, and the floor holds the divisor at the one-arm value.
+    xp = np if isinstance(mask, np.ndarray) else jnp
+    return P_REF2 * xp.maximum(_arm_mask(mask).sum(-1), 1.0) / 2.0
 
 
 def task_cost_from_points(points, target_points, alpha, com, mask=None):

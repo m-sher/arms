@@ -51,14 +51,26 @@ def rollout(params: ppo.Params, key: jax.Array):
     return observations, actions, log_probabilities, rewards, values, bootstrap, final, fallen
 
 
-def update_step(params, opt_state, batch, hyper, optimiser, key):
+def modes(mask: jnp.ndarray) -> jnp.ndarray:
+    """Index a batch of masks as none, left, right, or both."""
+    return (mask[..., 0] > 0).astype(jnp.int32) + 2 * (mask[..., 3] > 0).astype(jnp.int32)
+
+
+def update_step(params, opt_state, batch, standing, mask, hyper, optimiser, key):
     observations, actions, log_probabilities, rewards, values, bootstrap = batch
     advantage = ppo.advantages(rewards, values, bootstrap, hyper.gamma, hyper.gae_lambda)
     targets = advantage + values
     return ppo.optimise(
         params,
         opt_state,
-        (observations, actions, log_probabilities, ppo.standardise(advantage), targets),
+        (
+            observations,
+            actions,
+            log_probabilities,
+            ppo.standardise_strata(advantage, modes(mask), 4, standing),
+            targets,
+            standing,
+        ),
         hyper,
         optimiser,
         key,
@@ -85,6 +97,9 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--name", type=str, default="balance")
     parser.add_argument("--resume", type=Path, default=None)
+    parser.add_argument(
+        "--transfer", type=Path, default=None, help="start from a narrower checkpoint's weights"
+    )
     args = parser.parse_args()
 
     run = RUN_DIR / args.name
@@ -109,9 +124,17 @@ def main() -> None:
         f"fall penalty {balance_env.FALL_PENALTY}, hyper {hyper}",
     )
 
+    if args.transfer is not None:
+        params = ppo.widen_params(args.transfer, params)
+        print(f"transferred weights from {args.transfer}", flush=True)
     if args.resume is not None:
         params, opt_state, start = ppo.load_checkpoint(args.resume, params, opt_state)
         print(f"resumed from {args.resume} at update {start}", flush=True)
+    if start >= args.updates:
+        raise SystemExit(
+            f"{args.resume} is already at update {start}, so --updates {args.updates} would "
+            f"train nothing and overwrite {run / 'final.npz'}"
+        )
 
     horizon = balance_env.CONTROL_STEPS
     print(f"training {args.updates} updates x {NUM_ENVS} envs x {horizon} steps", flush=True)
@@ -121,10 +144,15 @@ def main() -> None:
         observations, actions, log_probabilities, rewards, values, bootstrap, final, fallen = (
             rollout(params, rollout_key)
         )
+        # Shifted by one, so the step that falls is scored and the rest of the episode
+        # is not.
+        standing = jnp.concatenate([jnp.ones_like(fallen[:1]), 1.0 - fallen[:-1]])
         params, opt_state, aux = update_step(
             params,
             opt_state,
             (observations, actions, log_probabilities, rewards, values, bootstrap),
+            standing,
+            final.mask,
             hyper,
             opt,
             update_key,
@@ -132,8 +160,7 @@ def main() -> None:
         elapsed = time.perf_counter() - began
         steps = (update + 1) * NUM_ENVS * horizon
 
-        standing = np.asarray(1.0 - fallen)
-        upright_steps = standing.sum(0)
+        upright_steps = np.asarray(1.0 - fallen).sum(0)
         episode_return = np.asarray(rewards).sum(0)
 
         learning: dict[str, float] = {k: float(np.asarray(v).mean()) for k, v in aux.items()}
@@ -145,10 +172,24 @@ def main() -> None:
                 "return": float(episode_return.mean()),
                 "fall_rate": float(np.asarray(final.fallen).mean()),
                 "upright_steps": float(upright_steps.mean()),
-                "upright_fraction": float(standing.mean()),
+                "scored_fraction": float(np.asarray(standing).mean()),
             },
             steps,
         )
+        mode = np.asarray(modes(final.mask))
+        arm = np.asarray(final.data.qpos)[:, balance_env.ARM_QPOS : balance_env.ARM_QPOS + 6]
+        reach = np.asarray(balance_env.reach_cost(jnp.asarray(arm), final.target, final.mask))
+        for index, name in enumerate(("none", "left", "right", "both")):
+            pick = mode == index
+            if pick.any():
+                recorder.scalars(
+                    metrics.STRATA,
+                    {
+                        f"upright_steps_{name}": float(upright_steps[pick].mean()),
+                        f"reach_cost_{name}": float(reach[pick].mean()),
+                    },
+                    steps,
+                )
         taken = np.asarray(actions, dtype=np.float64)
         recorder.scalars(
             metrics.POLICY,
