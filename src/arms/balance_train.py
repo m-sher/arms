@@ -33,22 +33,39 @@ def rollout(params: ppo.Params, key: jax.Array):
         mean = ppo.policy_mean(params, observation)
         state = balance_env.step_batch(state, jnp.clip(action, -1.0, 1.0))
         jitter = LAMBDA_JITTER * jnp.square(mean - previous_mean).sum(-1)
+        arm = state.data.qpos[..., balance_env.ARM_QPOS : balance_env.ARM_QPOS + 6]
         return (state, mean), (
             observation,
             action,
             log_probability,
             state.reward - jitter,
             state.fallen,
+            balance_env.reach_error_mm(arm, state.target, state.mask),
         )
 
     initial_mean = ppo.policy_mean(params, state.observation)
     (final, _), out = jax.lax.scan(
         take_step, (state, initial_mean), jax.random.split(scan_key, balance_env.CONTROL_STEPS)
     )
-    observations, actions, log_probabilities, rewards, fallen = out
+    observations, actions, log_probabilities, rewards, fallen, error = out
     values = jax.vmap(lambda o: ppo.value(params, o))(observations)
     bootstrap = ppo.value(params, final.observation)
-    return observations, actions, log_probabilities, rewards, values, bootstrap, final, fallen
+    return (
+        observations,
+        actions,
+        log_probabilities,
+        rewards,
+        values,
+        bootstrap,
+        final,
+        fallen,
+        error,
+    )
+
+
+def weighted_mean(values, weights) -> float:
+    total = weights.sum()
+    return float((values * weights).sum() / total) if total else float("nan")
 
 
 def modes(mask: jnp.ndarray) -> jnp.ndarray:
@@ -79,16 +96,25 @@ def update_step(params, opt_state, batch, standing, mask, hyper, optimiser, key)
 
 @jax.jit
 def evaluate_batch(params: ppo.Params, key: jax.Array):
-    """Final fallen flag, upright step count, and return for the deterministic policy."""
+    """Fallen flag, upright step count, return, and reach error for the deterministic policy."""
     state = balance_env.reset_batch(jax.random.split(key, EVALUATION_ENVS))
 
     def act(state, _):
         action = jnp.clip(ppo.policy_mean(params, state.observation), -1.0, 1.0)
         state = balance_env.step_batch(state, action)
-        return state, (state.fallen, state.reward)
+        arm = state.data.qpos[..., balance_env.ARM_QPOS : balance_env.ARM_QPOS + 6]
+        return state, (
+            state.fallen,
+            state.reward,
+            balance_env.reach_error_mm(arm, state.target, state.mask),
+        )
 
-    final, (fallen, reward) = jax.lax.scan(act, state, None, length=balance_env.CONTROL_STEPS)
-    return final.fallen, (1.0 - fallen).sum(0), reward.sum(0)
+    final, (fallen, reward, error) = jax.lax.scan(
+        act, state, None, length=balance_env.CONTROL_STEPS
+    )
+    weight = (1.0 - fallen) * (modes(final.mask) > 0)
+    reach = (error * weight).sum() / jnp.maximum(weight.sum(), 1.0)
+    return final.fallen, (1.0 - fallen).sum(0), reward.sum(0), reach
 
 
 def main() -> None:
@@ -141,9 +167,17 @@ def main() -> None:
     for update in range(start, args.updates):
         key, rollout_key, update_key = jax.random.split(key, 3)
         began = time.perf_counter()
-        observations, actions, log_probabilities, rewards, values, bootstrap, final, fallen = (
-            rollout(params, rollout_key)
-        )
+        (
+            observations,
+            actions,
+            log_probabilities,
+            rewards,
+            values,
+            bootstrap,
+            final,
+            fallen,
+            error,
+        ) = rollout(params, rollout_key)
         # Shifted by one, so the step that falls is scored and the rest of the episode
         # is not.
         standing = jnp.concatenate([jnp.ones_like(fallen[:1]), 1.0 - fallen[:-1]])
@@ -173,23 +207,23 @@ def main() -> None:
                 "fall_rate": float(np.asarray(final.fallen).mean()),
                 "upright_steps": float(upright_steps.mean()),
                 "scored_fraction": float(np.asarray(standing).mean()),
+                "reach_mm": weighted_mean(
+                    np.asarray(error), np.asarray(standing) * (np.asarray(modes(final.mask)) > 0)
+                ),
             },
             steps,
         )
         mode = np.asarray(modes(final.mask))
-        arm = np.asarray(final.data.qpos)[:, balance_env.ARM_QPOS : balance_env.ARM_QPOS + 6]
-        reach = np.asarray(balance_env.reach_cost(jnp.asarray(arm), final.target, final.mask))
+        # Reach only means something on a scored arm while the robot is still up.
+        weight = np.asarray(standing) * (mode > 0)
+        error = np.asarray(error)
         for index, name in enumerate(("none", "left", "right", "both")):
             pick = mode == index
             if pick.any():
-                recorder.scalars(
-                    metrics.STRATA,
-                    {
-                        f"upright_steps_{name}": float(upright_steps[pick].mean()),
-                        f"reach_cost_{name}": float(reach[pick].mean()),
-                    },
-                    steps,
-                )
+                stratum = {f"upright_steps_{name}": float(upright_steps[pick].mean())}
+                if index > 0:
+                    stratum[f"reach_mm_{name}"] = weighted_mean(error[:, pick], weight[:, pick])
+                recorder.scalars(metrics.STRATA, stratum, steps)
         taken = np.asarray(actions, dtype=np.float64)
         recorder.scalars(
             metrics.POLICY,
@@ -213,7 +247,9 @@ def main() -> None:
         record["upright_steps"] = float(upright_steps.mean())
 
         if update % EVALUATE_EVERY == 0 or update + 1 == args.updates:
-            held_fallen, held_steps, held_return = evaluate_batch(params, evaluation_key)
+            held_fallen, held_steps, held_return, held_reach = evaluate_batch(
+                params, evaluation_key
+            )
             held_fallen, held_steps = np.asarray(held_fallen), np.asarray(held_steps)
             recorder.scalars(
                 metrics.HELDOUT,
@@ -221,14 +257,16 @@ def main() -> None:
                     "fall_rate": float(held_fallen.mean()),
                     "upright_steps": float(held_steps.mean()),
                     "return": float(np.asarray(held_return).mean()),
+                    "reach_mm": float(held_reach),
                 },
                 steps,
             )
             record["heldout_upright_steps"] = float(held_steps.mean())
             record["heldout_fall_rate"] = float(held_fallen.mean())
+            record["heldout_reach_mm"] = float(held_reach)
             print(
                 f"  heldout: upright {held_steps.mean():6.1f}/{horizon} steps"
-                f"  fall rate {held_fallen.mean():.3f}",
+                f"  fall rate {held_fallen.mean():.3f}  reach {float(held_reach):6.1f} mm",
                 flush=True,
             )
 

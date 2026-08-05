@@ -17,7 +17,7 @@ CONTROL_STEPS = 200
 DECIMATION = 10
 CONTROL_PERIOD = float(_model.opt.timestep) * DECIMATION
 
-OBSERVATION_SIZE = 65
+OBSERVATION_SIZE = 68
 ACTION_SIZE = 9
 
 
@@ -64,6 +64,8 @@ FALL_PENALTY = 5.0
 OFFSET_SCALE = 0.05
 
 LAMBDA_DRIFT = 0.1
+LAMBDA_STATION = 0.1
+STATION_SCALE = 1.0
 LAMBDA_EFFORT = 0.02
 # A target left completely unreached costs about this much per step.
 LAMBDA_REACH = 0.5
@@ -81,6 +83,7 @@ class State(NamedTuple):
     action: jnp.ndarray
     target: jnp.ndarray
     mask: jnp.ndarray
+    origin: jnp.ndarray
     fallen: jnp.ndarray
     step: jnp.ndarray
     observation: jnp.ndarray
@@ -113,7 +116,7 @@ def _chassis_frame(qpos, xp=jnp):
     return rotation, offset
 
 
-def build_observation(qpos, qvel, action, target, mask, xp=jnp):
+def build_observation(qpos, qvel, action, target, mask, origin, xp=jnp):
     """Shared by both engines: pure arithmetic, valid for numpy and jax arrays alike."""
     rotation, offset = _chassis_frame(qpos, xp)
     into_chassis = xp.einsum("...ji,...j->...i", rotation, offset)
@@ -125,6 +128,7 @@ def build_observation(qpos, qvel, action, target, mask, xp=jnp):
     points = endpoints(arm, xp).reshape(*lead, 12)
     target_points = endpoints(target, xp).reshape(*lead, 12)
     arm_bits = xp.repeat(_arm_mask(mask), 6, -1)
+    wander = xp.einsum("...ji,...j->...i", rotation, station(qpos, origin, xp))
     return xp.concatenate(
         [
             gravity,
@@ -139,9 +143,16 @@ def build_observation(qpos, qvel, action, target, mask, xp=jnp):
             arm_bits * (target_points - HOME_POINTS) / POINT_SCALE,
             arm_bits * xp.clip((points - target_points) / ENDPOINT_TOLERANCE, -1.0, 1.0),
             xp.stack([mask[..., 0], mask[..., 3]], axis=-1),
+            wander / STATION_SCALE,
         ],
         axis=-1,
     )
+
+
+def station(qpos, origin, xp=jnp):
+    """Ball displacement from where the episode started, as a horizontal world vector."""
+    moved = qpos[..., _BALL_QPOS : _BALL_QPOS + 2] - origin
+    return xp.concatenate([moved, xp.zeros_like(moved[..., :1])], axis=-1)
 
 
 def mask_from_draw(draw, xp=jnp):
@@ -156,6 +167,13 @@ def reach_cost(arm, target, mask, xp=jnp):
     """Squared bone-end distance to the target, normalised so a frozen arm costs about one."""
     per_arm = ((endpoints(arm, xp) - endpoints(target, xp)) ** 2).sum(-1).sum(-1)
     return (_arm_mask(mask) * per_arm).sum(-1) / _position_normaliser(mask)
+
+
+def reach_error_mm(arm, target, mask, xp=jnp):
+    """Mean distance from each scored bone end to where the target puts it, in mm."""
+    distance = xp.linalg.norm(endpoints(arm, xp) - endpoints(target, xp), axis=-1)
+    arms = _arm_mask(mask)
+    return 1000.0 * (arms * distance.sum(-1)).sum(-1) / xp.maximum(2.0 * arms.sum(-1), 1.0)
 
 
 def seat_gap(qpos, xp=jnp):
@@ -175,7 +193,7 @@ def has_fallen(qpos, xp=jnp):
 
 def observe(state: State) -> jnp.ndarray:
     return build_observation(
-        state.data.qpos, state.data.qvel, state.action, state.target, state.mask
+        state.data.qpos, state.data.qvel, state.action, state.target, state.mask, state.origin
     )
 
 
@@ -206,6 +224,7 @@ def build(push, spin, arm_draw, target_draw, mode_draw) -> State:
         action=jnp.zeros((count, ACTION_SIZE)),
         target=target,
         mask=mask,
+        origin=qpos[:, _BALL_QPOS : _BALL_QPOS + 2],
         fallen=jnp.zeros(count),
         step=jnp.zeros(count),
         observation=jnp.zeros((count, OBSERVATION_SIZE)),
@@ -238,9 +257,16 @@ def step(state: State, action: jnp.ndarray) -> State:
     fallen = jnp.maximum(state.fallen, has_fallen(data.qpos).astype(jnp.float32))
 
     drift = jnp.square(data.qvel[..., _BALL_DOF : _BALL_DOF + 2]).sum(-1)
+    wander = jnp.square(station(data.qpos, state.origin)).sum(-1)
     effort = jnp.square(action[..., :3]).mean(-1)
     reach = reach_cost(data.qpos[..., ARM_QPOS : ARM_QPOS + 6], state.target, state.mask)
-    standing = upright - LAMBDA_DRIFT * drift - LAMBDA_EFFORT * effort - LAMBDA_REACH * reach
+    standing = (
+        upright
+        - LAMBDA_DRIFT * drift
+        - LAMBDA_STATION * wander
+        - LAMBDA_EFFORT * effort
+        - LAMBDA_REACH * reach
+    )
     reward = jnp.where(fallen > 0, -FALL_PENALTY, standing)
 
     state = state._replace(

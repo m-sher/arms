@@ -7,7 +7,6 @@ import jax.numpy as jnp
 import numpy as np
 
 from arms import balance_env, ppo
-from arms.geometry import endpoints
 
 # One draw inside each quarter of the mode split, so each name selects a fixed scoring mask.
 MODES = {"none": 0.10, "left": 0.35, "right": 0.60, "both": 0.85}
@@ -37,13 +36,6 @@ def draws(push: float, mode: float, count: int, seed: int):
     )
 
 
-def reach_error_mm(arm, target, mask):
-    """Mean distance from each scored bone end to where the target puts it."""
-    distance = jnp.linalg.norm(endpoints(arm, jnp) - endpoints(target, jnp), axis=-1)
-    arms = mask[..., ::3]
-    return 1000.0 * (arms * distance.sum(-1)).sum(-1) / jnp.maximum(2.0 * arms.sum(-1), 1.0)
-
-
 @jax.jit
 def run(policy: ppo.Params | None, batch):
     state = balance_env.build(*batch)
@@ -55,7 +47,11 @@ def run(policy: ppo.Params | None, batch):
             action = jnp.clip(ppo.policy_mean(policy, state.observation), -1.0, 1.0)
         state = balance_env.step_batch(state, action)
         arm = state.data.qpos[..., balance_env.ARM_QPOS : balance_env.ARM_QPOS + 6]
-        return state, (state.fallen, state.reward, reach_error_mm(arm, state.target, state.mask))
+        return state, (
+            state.fallen,
+            state.reward,
+            balance_env.reach_error_mm(arm, state.target, state.mask),
+        )
 
     _, (fallen, reward, error) = jax.lax.scan(act, state, None, length=balance_env.CONTROL_STEPS)
     standing = 1.0 - fallen
@@ -92,13 +88,14 @@ def show(params: ppo.Params, seed: int) -> None:
             mask = np.asarray(balance_env.mask_from_draw(np.array(draw), xp=np))
             target = np.where(mask > 0, low + rng.random(6) * (high - low), home)
             scored = tuple(arm for arm in (0, 1) if mask[3 * arm] > 0)
+            origin = data.qpos[balance_env._BALL_QPOS : balance_env._BALL_QPOS + 2].copy()
             action = np.zeros(balance_env.ACTION_SIZE)
             steps = 0
             for _ in range(balance_env.CONTROL_STEPS):
                 if not handle.is_running():
                     return
                 observation = balance_env.build_observation(
-                    data.qpos, data.qvel, action, target, mask, xp=np
+                    data.qpos, data.qvel, action, target, mask, origin, xp=np
                 )
                 action = np.clip(
                     np.asarray(ppo.policy_mean(params, jnp.asarray(observation))), -1, 1
@@ -123,7 +120,9 @@ def show(params: ppo.Params, seed: int) -> None:
                 handle.sync()
                 pacer.wait()
             arm = data.qpos[balance_env.ARM_QPOS : balance_env.ARM_QPOS + 6]
-            error = float(reach_error_mm(jnp.asarray(arm), jnp.asarray(target), jnp.asarray(mask)))
+            error = float(
+                balance_env.reach_error_mm(jnp.asarray(arm), jnp.asarray(target), jnp.asarray(mask))
+            )
             print(
                 f"  {name:5s} upright {steps:3d}/{balance_env.CONTROL_STEPS} steps"
                 f"  reach error {error:6.1f} mm",
