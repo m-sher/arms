@@ -185,17 +185,46 @@ def save_checkpoint(path: Path, params: Params, opt_state, update: int) -> None:
     savez(str(path), **arrays)
 
 
+def _restore(stored, prefix: str, tree):
+    leaves, treedef = jax.tree.flatten(tree)
+    arrays = []
+    for index, leaf in enumerate(leaves):
+        array = stored[f"{prefix}{index}"]
+        if array.shape != jnp.shape(leaf):
+            raise ValueError(
+                f"checkpoint entry {prefix}{index} has shape {array.shape}, "
+                f"but this model wants {jnp.shape(leaf)}"
+            )
+        arrays.append(jnp.asarray(array))
+    return jax.tree.unflatten(treedef, arrays)
+
+
+def widen_params(path: Path, params: Params) -> Params:
+    """Load saved parameters into the shape of params, zero filling leaves that have grown."""
+    stored = np.load(path)
+    leaves, treedef = jax.tree.flatten(params)
+    arrays = []
+    for index, leaf in enumerate(leaves):
+        array = jnp.asarray(stored[f"p{index}"])
+        if array.shape == jnp.shape(leaf):
+            arrays.append(array)
+        elif array.shape[1:] == jnp.shape(leaf)[1:] and array.shape[0] <= jnp.shape(leaf)[0]:
+            arrays.append(jnp.zeros(jnp.shape(leaf)).at[: array.shape[0]].set(array))
+        else:
+            raise ValueError(
+                f"checkpoint entry p{index} has shape {array.shape}, which cannot widen "
+                f"into {jnp.shape(leaf)}"
+            )
+    return jax.tree.unflatten(treedef, arrays)
+
+
+def load_params(path: Path, params: Params) -> Params:
+    return _restore(np.load(path), "p", params)
+
+
 def load_checkpoint(path: Path, params: Params, opt_state):
     stored = np.load(path)
-    tree_leaves, treedef = jax.tree.flatten(params)
-    state_leaves, state_treedef = jax.tree.flatten(opt_state)
-    params = jax.tree.unflatten(
-        treedef, [jnp.asarray(stored[f"p{i}"]) for i in range(len(tree_leaves))]
-    )
-    opt_state = jax.tree.unflatten(
-        state_treedef, [jnp.asarray(stored[f"o{i}"]) for i in range(len(state_leaves))]
-    )
-    return params, opt_state, int(stored["update"])
+    return _restore(stored, "p", params), _restore(stored, "o", opt_state), int(stored["update"])
 
 
 def learning_schedule(learning_rate: float, updates: int, hyper: Hyper):

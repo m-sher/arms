@@ -31,8 +31,7 @@ def position_error(q: np.ndarray, target: np.ndarray, mask: np.ndarray) -> np.nd
 
 def load_policy(path: Path) -> ppo.Params:
     params = ppo.init_params(jax.random.PRNGKey(0), OBSERVATION_SIZE, 6)
-    opt_state = ppo.optimiser(3e-4, 1, ppo.Hyper()).init(params)
-    params, _, _ = ppo.load_checkpoint(path, params, opt_state)
+    params = ppo.load_params(path, params)
     return params
 
 
