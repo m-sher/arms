@@ -4,7 +4,7 @@ import mujoco
 import mujoco.viewer
 import numpy as np
 
-from arms.geometry import FOREARM_RADIUS, UPPER_RADIUS, frames
+from arms.geometry import FOREARM_RADIUS, TORSO_CENTER, UPPER_RADIUS, frames
 
 TARGET_RGBA = (0.30, 0.80, 0.45, 0.25)
 COMMAND_RGBA = (0.95, 0.80, 0.20, 0.30)
@@ -48,14 +48,29 @@ def draw_sphere(scene: mujoco.MjvScene, index: int, position, radius: float, rgb
     return index + 1
 
 
-def draw_pose(scene: mujoco.MjvScene, index: int, q, rgba, arms: tuple[int, ...] = (0, 1)) -> int:
+def draw_pose(
+    scene: mujoco.MjvScene,
+    index: int,
+    q,
+    rgba,
+    arms: tuple[int, ...] = (0, 1),
+    torso: tuple | None = None,
+) -> int:
+    """Draw an arm pose, placed in the frame of a torso given as a (position, rotation) pair."""
     pose = frames(q)
+
+    def place(point):
+        if torso is None:
+            return point
+        position, rotation = torso
+        return position + rotation @ (point - TORSO_CENTER)
+
     limbs = tuple(
         segment
         for arm in arms
         for segment in (
-            (pose["shoulder"][arm], pose["elbow"][arm], UPPER_RADIUS),
-            (pose["elbow"][arm], pose["wrist"][arm], FOREARM_RADIUS),
+            (place(pose["shoulder"][arm]), place(pose["elbow"][arm]), UPPER_RADIUS),
+            (place(pose["elbow"][arm]), place(pose["wrist"][arm]), FOREARM_RADIUS),
         )
     )
     for start, end, radius in limbs:
